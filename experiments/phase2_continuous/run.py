@@ -123,10 +123,10 @@ def network_container(enclave: str, service: str):
     return ids[0]
 
 
-def run_group(args, config, root: Path, build: Path, group: str):
+def run_group(args, config, root: Path, build: Path, group: str, *, mode_delegate=None, schedule_path=None):
     details = CLIENTS[args.client]
     folder = root / group
-    folder.mkdir()
+    folder.mkdir(exist_ok=bool(mode_delegate))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     enclave = f"p2-{args.client}-{stamp}-{uuid.uuid4().hex[:6]}-{group.lower()}"
     save(folder / "network_identity.json", dict(enclave=enclave))
@@ -156,11 +156,11 @@ def run_group(args, config, root: Path, build: Path, group: str):
             time.sleep(1)
         else:
             raise RuntimeError("Besu layertrace observer was not initialized")
-    mode, delegate = GROUPS[group]
+    mode, delegate = mode_delegate or GROUPS[group]
     command = [sys.executable, "-u", str(HERE / "workload.py"),
                "--client", args.client, "--group", group, "--mode", mode,
                "--delegate-case", delegate, "--config", str(root / "config.json"),
-               "--schedule", str(root / "normal_schedule.jsonl"), "--rpc", rpc,
+               "--schedule", str(schedule_path or root / "normal_schedule.jsonl"), "--rpc", rpc,
                "--out", str(folder), "--helper", str(build / "eip7702_scale_helper"),
                "--key-csv", str(args.key_csv), "--funder-file", str(details["funder"]),
                "--seed", args.seed]
@@ -175,8 +175,21 @@ def run_group(args, config, root: Path, build: Path, group: str):
         subprocess.run(["docker", "logs", "--timestamps", cid], stdout=log,
                        stderr=subprocess.STDOUT, check=True)
     if args.client == "besu":
-        subprocess.run(["docker", "cp", f"{cid}:/tmp/besu-layertrace/events.jsonl",
-                        str(folder / "layertrace.jsonl")], check=True)
+        trace_file = folder / "layertrace.jsonl"
+        for attempt in range(6 if mode_delegate and code == 0 else 1):
+            subprocess.run(["docker", "cp", f"{cid}:/tmp/besu-layertrace/events.jsonl",
+                            str(trace_file)], check=True)
+            if not mode_delegate or code:
+                break
+            try:
+                last_event = json.loads(output(["tail", "-n", "1", str(trace_file)]))
+            except (json.JSONDecodeError, subprocess.CalledProcessError):
+                last_event = {}
+            if last_event.get("event") in ("checkpoint", "session_end"):
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError(f"Besu trace did not end at a flushed checkpoint: {trace_file}")
     if code:
         raise RuntimeError(f"Phase 2 workload failed; evidence and enclave preserved at {folder}")
     subprocess.run(["kurtosis", "enclave", "stop", enclave], check=True)

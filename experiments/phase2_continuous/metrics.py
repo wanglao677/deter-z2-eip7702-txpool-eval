@@ -43,7 +43,7 @@ def number(value):
 
 def setup_fee_totals(entries: list[dict], config: dict) -> dict[str, int]:
     """Validate setup receipts and sum fees from gas used times effective price."""
-    expected = Counter(deploy=1, fund_normal=config["normalSenders"],
+    expected = Counter(deploy=1, fund_normal=config["normalSenders"] + config.get("freshSender", {}).get("freshSenders", 0),
                        fund_attack=config["attackSenders"],
                        authorize=config["attackSenders"])
     counts = Counter()

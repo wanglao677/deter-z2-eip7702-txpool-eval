@@ -31,6 +31,7 @@ from funder import load_funder
 
 from metrics import collect, setup_fee_totals
 from plan import schedule, validate_plan
+from fresh_plan import derive_fresh, plan_for_group
 from normal_fee import parameters as normal_fee_parameters
 
 
@@ -115,7 +116,10 @@ def send_normal(rpc_url: str, chain_id: int, accounts: list[dict], rows: list[di
                 attempted = int(time.time() * 1000)
                 result, kind, error = raw_send(rpc_url, signed.raw_transaction, expected_hash)
                 completed = int(time.time() * 1000)
-                record = dict(kind="normal", label=row["label"], sender=account["address"],
+                record = dict(kind="normal", transactionRole=row.get("transactionRole", "OLD_NORMAL"),
+                              plannedSlot=row["slotIndex"],
+                              submittedSlot=(attempted-anchor_unix_ms)//(config["secondsPerSlot"]*1000),
+                              label=row["label"], sender=account["address"],
                               nonce=row["nonce"], gasPriceWei=str(row["gasPriceWei"]),
                               plannedOffsetMillis=row["offsetMillis"],
                               plannedUnixMillis=anchor_unix_ms + row["offsetMillis"],
@@ -166,7 +170,7 @@ def setup(args, config, rpc, normal, attackers, funder, out, planned):
     genesis_balance = int(rpc.call("eth_getBalance", [funder["address"], "0x0"]), 16)
     if genesis_balance != config["funderGenesisBalanceEth"] * 10**18:
         raise RuntimeError("Funder genesis balance differs from local plan")
-    required_funds = (config["normalSenders"] * config["normalFundEth"] +
+    required_funds = (len(normal) * config["normalFundEth"] +
                       config["attackSenders"] * config["attackFundEth"]) * 10**18
     if int(rpc.call("eth_getBalance", [funder["address"], "latest"]), 16) < required_funds + 10**18:
         raise RuntimeError("Insufficient local devnet sponsor balance")
@@ -210,8 +214,10 @@ def setup(args, config, rpc, normal, attackers, funder, out, planned):
         normal_counts[label] = normal_counts.get(label, 0) + 1
     max_price = normal_fee_parameters(config)["maximumWei"]
     for account in state:
-        if account["label"].startswith("n"):
-            needed = normal_counts.get(account["label"], 0) * (config["normalGas"] * max_price + 1)
+        if account["label"].startswith(("n", "f")):
+            planned_cost = normal_counts.get(account["label"], 0) * (config["normalGas"] * max_price + 1)
+            minimum_fresh_balance = config["normalFundEth"] * 10**18 if account["label"].startswith("f") else 0
+            needed = max(planned_cost, minimum_fresh_balance)
             if int(account["balanceWei"]) < needed:
                 raise RuntimeError(f"{account['label']}: actual funded balance below normal plan bound")
         if account["label"].startswith("a"):
@@ -244,7 +250,10 @@ def run(args):
         raise RuntimeError("Phase 2 first attack tx must have no calldata padding")
     if config["normalGasPriceMode"] not in ("fixed", "randomized-uniform"):
         raise RuntimeError("Unknown normal fee mode")
-    group = config["evaluationGroups"][args.group]
+    fresh_design = bool(config.get("freshSender"))
+    group = (config["freshGroups"] if fresh_design else config["evaluationGroups"])[args.group]
+    if fresh_design and args.client != "besu":
+        raise RuntimeError("Fresh Sender evaluation currently supports only Besu")
     if (args.mode, args.delegate_case) != (group["mode"], group["delegateCase"]):
         raise RuntimeError("Group, attack mode or delegate mismatch")
     out = args.out.resolve()
@@ -261,8 +270,17 @@ def run(args):
     genesis = rpc.call("eth_getBlockByNumber", ["0x0", False])
     genesis_timestamp = int(genesis["timestamp"], 16)
     normal = scale.derive_accounts("n", config["normalSenders"], args.seed + ":" + args.client)
+    fresh = []
+    if fresh_design:
+        old, fresh = derive_fresh(scale, config, args.seed)
+        if [a["address"] for a in old] != [a["address"] for a in normal]:
+            raise RuntimeError("Old sender derivation changed")
     attackers = scale.derive_accounts("a", config["attackSenders"], args.seed + ":" + args.client)
-    planned = schedule(config, args.seed, normal, args.client)
+    base_plan = schedule(config, args.seed, normal, args.client)
+    planned = (plan_for_group(base_plan, normal, fresh, group["senderPolicy"],
+                             config["freshSender"]["switchSlot"]) if fresh_design else base_plan)
+    if fresh_design:
+        normal = normal + fresh
     original = args.schedule.read_bytes()
     local = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in planned).encode()
     if hashlib.sha256(original).digest() != hashlib.sha256(local).digest():
@@ -340,6 +358,46 @@ def run(args):
             args.mode == "attack" and markers["injectionEndUnixMillis"] >=
             anchor_unix_ms + (phase["preSlots"] + 1) * config["secondsPerSlot"] * 1000)
         save(out / "phase_markers.json", markers)
+        if fresh_design:
+            switch_slot = config["freshSender"]["probeSlot"] if group["senderPolicy"] == "probe-only" else config["freshSender"]["switchSlot"]
+            switch_at = anchor_mono + switch_slot * config["secondsPerSlot"]
+            if not sleep_until(switch_at, stop, errors):
+                raise RuntimeError("Interrupted before Fresh Sender switch")
+            status = rpc.call("txpool_status")
+            attacks = [json.loads(line) for line in (out / "attack.jsonl").read_text().splitlines()]
+            first_records = [record for record in attacks if int(record.get("nonce",-1)) == 1]
+            first_hashes = [record["hash"] for record in first_records if record.get("hash")]
+            first_receipts = rpc.batch("eth_getTransactionReceipt", [[h] for h in first_hashes]) if first_hashes else []
+            save(out / "fresh_switch_state.json", dict(
+                plannedSlot=switch_slot,
+                plannedUnixMillis=anchor_unix_ms + switch_slot * config["secondsPerSlot"] * 1000,
+                observedUnixMillis=int(time.time() * 1000),
+                observedBlock=rpc.height(),
+                attackBroadcastComplete=bool(markers.get("attackWasBroadcast") and markers.get("injectionEndUnixMillis")),
+                attackFirstRecords=len(first_records),
+                attackFirstAccepted=len(first_hashes),
+                attackFirstIncluded=sum(bool(r and r.get("status") == "0x1") for r in first_receipts),
+                poolStatus=status,
+                layerStateSource="reconstructed from native LayerTrace at plannedUnixMillis after run"))
+            if group["senderPolicy"] == "probe-only":
+                probe_count = config["freshSender"]["probeSenders"]
+                recipients = normal_signer_addresses(fresh[:probe_count])
+                with (out / "fresh_probe.jsonl").open("w", buffering=1) as handle:
+                    for i, account in enumerate(fresh[:probe_count]):
+                        row = dict(nonce=0, gasPriceWei=base_plan[0]["gasPriceWei"])
+                        signed = sign_normal(row, account, recipients[i],
+                                             bytes(config["normalPaddingBytes"]), config, chain_id)
+                        txhash = "0x" + signed.hash.hex().removeprefix("0x")
+                        attempted = int(time.time() * 1000)
+                        result, kind, error = raw_send(args.rpc, signed.raw_transaction, txhash)
+                        completed = int(time.time() * 1000)
+                        handle.write(json.dumps(dict(kind="normal",transactionRole="FRESH_PROBE",
+                            label=account["label"]+"-probe0",sender=account["address"],nonce=0,
+                            gasPriceWei=str(row["gasPriceWei"]),plannedSlot=switch_slot,
+                            submittedSlot=(attempted-anchor_unix_ms)//(config["secondsPerSlot"]*1000),
+                            attemptUnixMillis=attempted,completedUnixMillis=completed,
+                            hash=result,localSignedHash=txhash,
+                            errorKind=kind,error=error))+"\n")
         if not sleep_until(anchor_mono + duration, stop, errors):
             raise RuntimeError("Interrupted during observation")
         end_block = rpc.height()
@@ -376,6 +434,8 @@ def run(args):
          observedThroughBlock=end_block))
     if args.delegate_case == "alice-no-drain" and receiver_after != receiver_before:
         raise RuntimeError("No-drain receiver balance changed")
+    if fresh_design:
+        save(out / "fresh_accounts_final.json", prior.sender_snapshot(rpc, fresh, end_block))
     summary = collect(rpc, out, config, args.client, args.group, genesis_timestamp,
                       anchor_block, anchor_slot, anchor_unix_ms, end_block)
     setup_by_stage = setup_fee_totals(
@@ -392,7 +452,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", choices=("besu", "erigon"), required=True)
-    parser.add_argument("--group", choices=("G0", "G1", "G2"), required=True)
+    parser.add_argument("--group", required=True)
     parser.add_argument("--mode", choices=("baseline", "attack"), required=True)
     parser.add_argument("--delegate-case", choices=("alice-sender", "alice-no-drain"), required=True)
     parser.add_argument("--config", type=Path, required=True)

@@ -51,8 +51,17 @@ source ~/ETH/pos-exp/go-ethereum-pos/.venv-exp5/bin/activate
 python -m unittest discover -s experiments/phase2_continuous/tests -v
 python experiments/phase2_continuous/fresh_run.py plan --seed seed01
 python experiments/phase2_continuous/fresh_run.py init-funder --seed seed01
+python experiments/besu26_layertrace/verify.py
 python experiments/phase2_continuous/fresh_run.py prepare --seed seed01
 ```
+
+The image verification record lives in this checkout's ignored
+`experiments/besu26_layertrace/.build/verification/` directory. A newly cloned
+checkout must run `verify.py` even if Docker already has the correctly labelled
+`besu:26.6.1-layertrace` image. If that image is absent, first run
+`python experiments/besu26_layertrace/build_image.py`, then run `verify.py`
+and `prepare`. Verification runs a small in-memory layer harness; it does not
+start a PoS network.
 
 Run each formal group separately in tmux. The first command prints RUN. Use
 exactly that directory for the remaining commands; do not select a directory

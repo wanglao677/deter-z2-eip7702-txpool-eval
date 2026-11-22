@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -31,7 +30,7 @@ from funder import load_funder
 
 from metrics import collect, setup_fee_totals
 from plan import schedule, validate_plan
-from fresh_plan import derive_fresh, plan_for_group
+from fresh_plan import derive_fresh, plan_for_group, copy_schedule
 from normal_fee import parameters as normal_fee_parameters
 
 
@@ -285,7 +284,7 @@ def run(args):
     local = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in planned).encode()
     if hashlib.sha256(original).digest() != hashlib.sha256(local).digest():
         raise RuntimeError("Group schedule differs from the root matched normal plan")
-    shutil.copyfile(args.schedule, out / "normal_schedule.jsonl")
+    copy_schedule(args.schedule, out / "normal_schedule.jsonl")
     budget = validate_plan(config, planned, normal, int(genesis["gasLimit"], 16))
     save(out / "normal_budget.json", budget)
     # Check the real derived sender and its legacy transaction before costly setup.

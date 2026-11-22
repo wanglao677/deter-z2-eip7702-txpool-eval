@@ -2,8 +2,15 @@
 from __future__ import annotations
 import hashlib
 import json
+import shutil
 from collections import Counter
 from pathlib import Path
+
+def copy_schedule(source: Path, target: Path):
+    # Fresh group plans are already created at the workload destination.
+    if source.resolve() != target.resolve():
+        shutil.copyfile(source, target)
+
 
 def derive_fresh(scale, config, seed):
     count = config["freshSender"]["freshSenders"]

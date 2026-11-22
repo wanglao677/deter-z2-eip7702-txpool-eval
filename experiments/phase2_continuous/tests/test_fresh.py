@@ -1,16 +1,19 @@
 """Small offline Fresh Sender smoke fixtures. No Kurtosis network is started."""
 import csv
+import importlib.util
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HERE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(HERE))
 from fresh_run import config_checked,base_plan
-from fresh_plan import plan_for_group,plan_checks,write_group_plan
+from fresh_plan import plan_for_group,plan_checks,write_group_plan,copy_schedule
 from fresh_report import analyze_group, probe_context
 from metrics import setup_fee_totals
 
@@ -18,6 +21,50 @@ def jl(path,records):
     path.write_text("".join(json.dumps(r)+"\n" for r in records))
 
 class FreshTests(unittest.TestCase):
+    def test_group_workload_reaches_setup_with_in_place_schedule(self):
+        spec=importlib.util.spec_from_file_location("phase2_fresh_workload_test", HERE/"workload.py")
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        config=config_checked(HERE/"config_fresh_besu.json")
+        old,fresh,base=base_plan(config,"seed01")
+        class FakeRpc:
+            def __init__(self,url): self.url=url
+            def call(self,method,params=None):
+                return {
+                    "web3_clientVersion":"besu/v26.6.1/linux-x86_64/openjdk-java-25",
+                    "eth_chainId":hex(13371349),
+                    "eth_getBlockByNumber":dict(timestamp="0x0",gasLimit=hex(50000000)),
+                }[method]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            config_path=root/"config.json"
+            config_path.write_text(json.dumps(config))
+            for group,policy in (("B0","original"),("F1","fresh-after-switch")):
+                planned=plan_for_group(base,old,fresh,policy,12)
+                plan_path=write_group_plan(root,group,planned)
+                payload=plan_path.read_bytes()
+                args=SimpleNamespace(rpc="http://127.0.0.1:8545",config=config_path,
+                    client="besu",group=group,mode="baseline" if group=="B0" else "attack",
+                    delegate_case="alice-sender",out=root/group,seed="seed01",
+                    schedule=plan_path,funder_file=root/"unused_funder.json")
+                with patch.object(module.prior,"Rpc",FakeRpc), patch.object(
+                     module,"load_funder",return_value={"address":"0x"+"1"*40}), patch.object(
+                     module,"setup",side_effect=RuntimeError("REACHED_SETUP")):
+                    with self.assertRaisesRegex(RuntimeError,"REACHED_SETUP"):
+                        module.run(args)
+                self.assertEqual(plan_path.read_bytes(),payload)
+                self.assertTrue((root/group/"normal_budget.json").exists())
+                self.assertTrue((root/group/"workload_manifest.json").exists())
+    def test_schedule_copy_accepts_group_plan_at_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            group_plan=folder/"normal_schedule.jsonl"
+            group_plan.write_text('{"index":0}'+chr(10))
+            copy_schedule(group_plan,group_plan)
+            self.assertEqual(group_plan.read_text(),'{"index":0}'+chr(10))
+            other=folder/"copied_schedule.jsonl"
+            copy_schedule(group_plan,other)
+            self.assertEqual(other.read_bytes(),group_plan.read_bytes())
     def test_matched_plan_and_funding_count(self):
         c=config_checked(HERE/"config_fresh_besu.json")
         old,fresh,base=base_plan(c,"seed01")

@@ -12,6 +12,7 @@ from audit import replay
 sys.path.pop(0)
 from metrics import jsonl, number, classify_submission
 from fresh_plan import plan_checks
+from four_block import audit_four_blocks
 
 LIFECYCLE_FIELDS=("txHash","txHashSource","sender","nonce","transactionRole","submittedSlot",
  "submittedTimestamp","rpcAccepted","rpcError","firstObservedLayer","firstLayerTimestamp",
@@ -291,7 +292,11 @@ def analyze_group(root,group):
     first_fresh_attempt=min((int(r["attemptUnixMillis"]) for r in records if r.get("transactionRole") in ("FRESH_NORMAL","FRESH_PROBE")),default=None)
     switch["firstFreshAttemptUnixMillis"]=first_fresh_attempt
     switch["liveSnapshotPrecedesFresh"]=switch["observedUnixMillis"]<=first_fresh_attempt if first_fresh_attempt is not None else None
-    switch["expected125AttackFirstIncluded"]=switch["attackFirstIncluded"]==125 if group in ("B1","F1","P1") else None
+    attack_group = group in ("B1","F1","P1")
+    switch["expectedAttackFirstIncluded"] = (
+        switch["attackFirstIncluded"] == config["attackSenders"] if attack_group else None)
+    switch["expected125AttackFirstIncluded"] = (
+        switch["expectedAttackFirstIncluded"] if attack_group and not config.get("attackWaves") else None)
     (folder/"fresh_switch_state.json").write_text(json.dumps(switch,indent=2)+"\n")
     from fresh_tables import nonce_balance
     nonce_balance(folder,config)
@@ -301,6 +306,8 @@ def analyze_group(root,group):
         traceConfirmedOutsideReceiptHorizon=sum(r["traceConfirmedOutsideReceiptHorizon"] for r in life),
         freshNonce0=[r for r in life if r["transactionRole"] in ("FRESH_NORMAL","FRESH_PROBE") and int(r["nonce"])==0],
         switchState=switch,normalIncluded=int(json.loads((folder/"phase2_summary.json").read_text())["normalIncluded"]))
+    if config.get("attackWaves") and group in ("B1","F1"):
+        result["fourBlockAudit"]=audit_four_blocks(config,folder,slot_metrics)
     result["freshNonce0Summary"]=dict(submitted=len(result["freshNonce0"]),
         admitted=sum(r["rpcAccepted"] is True for r in result["freshNonce0"]),
         rpcUnknown=sum(r["rpcAccepted"]=="Unknown" for r in result["freshNonce0"]),

@@ -15,6 +15,7 @@ import run as phase2
 from plan import schedule, write_schedule
 from fresh_plan import derive_fresh, plan_for_group, plan_checks, write_group_plan
 from fresh_report import analyze_group, compare_groups
+from four_block import wave_plan
 
 CONFIG = HERE / "config_fresh_besu.json"
 DEFAULT_GROUPS = ("B0", "B1", "F0", "F1")
@@ -22,8 +23,11 @@ DEFAULT_GROUPS = ("B0", "B1", "F0", "F1")
 def config_checked(path):
     config = json.loads(path.read_text())
     original = json.loads((HERE/"config_besu.json").read_text())
+    waves = wave_plan(config)
+    permitted_changes = (("name","phase2") if config.get("diagnosticOnly") else
+                         ("name","attackSenders") if waves else ("name",))
     for key, value in original.items():
-        if key not in (("name","phase2") if config.get("diagnosticOnly") else ("name",)) and config.get(key) != value:
+        if key not in permitted_changes and config.get(key) != value:
             raise RuntimeError(f"Fresh design changed original Phase 2 control {key}")
     if config.get("diagnosticOnly"):
         expected=dict(original["phase2"],attackSlots=3,postSlots=3)
@@ -32,8 +36,8 @@ def config_checked(path):
     fs = config["freshSender"]
     if fs["freshSenders"] != config["normalSenders"] or not 0 < fs["probeSenders"] <= fs["freshSenders"]:
         raise RuntimeError("Fresh sender or probe count is invalid")
-    if fs["switchSlot"] != 12 or fs["probeSlot"] != 12:
-        raise RuntimeError("Fresh design must switch at slot 12")
+    if fs["switchSlot"] != (15 if waves else 12) or fs["probeSlot"] != 12:
+        raise RuntimeError("Fresh switch/probe slot differs from the selected profile")
     if config["freshGroups"]["F1"] != dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch"):
         raise RuntimeError("F1 attack mapping changed")
     return config

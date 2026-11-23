@@ -32,6 +32,7 @@ from metrics import collect, setup_fee_totals
 from plan import schedule, validate_plan
 from fresh_plan import derive_fresh, plan_for_group, copy_schedule
 from normal_fee import parameters as normal_fee_parameters
+from four_block import wave_plan
 
 
 def save(path: Path, value):
@@ -235,6 +236,51 @@ def setup(args, config, rpc, normal, attackers, funder, out, planned):
     return accounts["x"]["address"], state
 
 
+def broadcast_attack_waves(args, rpc, out, attackers, attack_flags, config,
+                           anchor_mono, stop, errors, markers, attack_waves):
+    markers["attackWaves"] = []
+    (out / "attack.jsonl").write_text("", encoding="utf-8")
+    sender_offset = 0
+    previous_end_block = None
+    for i, wave in enumerate(attack_waves):
+        if i:
+            wave_at = anchor_mono + wave["slot"] * config["secondsPerSlot"]
+            if not sleep_until(wave_at, stop, errors):
+                raise RuntimeError(f"Interrupted before attack wave {i}")
+            # Do not start the next wave until the preceding wave has
+            # had a block in which its first transactions could execute.
+            prior.wait_block(rpc, previous_end_block + 1,
+                             timeout=config["secondsPerSlot"] * 2)
+            if errors:
+                raise RuntimeError(f"Normal sender failed before attack wave {i}: {errors[0]}")
+        cohort = attackers[sender_offset:sender_offset + wave["senders"]]
+        if len(cohort) != wave["senders"]:
+            raise RuntimeError(f"Attack wave {i} sender cohort is incomplete")
+        start_ms = int(time.time() * 1000)
+        start_block = rpc.height()
+        batch = prior.send(
+            args.helper, rpc, out, f"attack_wave_{i}", cohort, attack_flags,
+            len(cohort) * config["txsPerSender"])
+        end_ms = int(time.time() * 1000)
+        end_block = rpc.height()
+        with (out / "attack.jsonl").open("a", encoding="utf-8") as handle:
+            for record in batch:
+                handle.write(json.dumps(dict(record, waveIndex=i)) + "\n")
+        markers["attackWaves"].append(dict(
+            waveIndex=i, plannedSlot=wave["slot"],
+            senderStart=sender_offset, senderCount=len(cohort),
+            startUnixMillis=start_ms, endUnixMillis=end_ms,
+            startBlock=start_block, endBlock=end_block,
+            records=len(batch),
+            firstAccepted=sum(int(r["nonce"]) == 1 and bool(r.get("hash"))
+                              for r in batch)))
+        save(out / "phase_markers.json", markers)
+        sender_offset += len(cohort)
+        previous_end_block = end_block
+    if sender_offset != len(attackers):
+        raise RuntimeError("Four-wave attack did not assign every sender")
+
+
 def run(args):
     os.umask(0o077)
     assert_private_rpc(args.rpc)
@@ -243,8 +289,9 @@ def run(args):
         raise RuntimeError("Wrong Besu version")
     if args.client == "erigon" and config["erigonVersion"] != "3.5.0":
         raise RuntimeError("Wrong Erigon version")
-    if config["attackSenders"] != 125 or config["txsPerSender"] != 128:
-        raise RuntimeError("Phase 2 preserves the 125 x 128 attack workload")
+    if args.client != "besu" and config.get("attackWaves") is not None:
+        raise RuntimeError("Four-wave profile is Besu-only")
+    attack_waves = wave_plan(config)
     if config["attackFirstPaddingBytes"] != 0:
         raise RuntimeError("Phase 2 first attack tx must have no calldata padding")
     if config["normalGasPriceMode"] not in ("fixed", "randomized-uniform"):
@@ -338,23 +385,33 @@ def run(args):
         markers["injectionWindowStartUnixMillis"] = int(time.time() * 1000)
         markers["injectionWindowStartBlock"] = rpc.height()
         if args.mode == "attack":
-            prior.send(args.helper, rpc, out, "attack", attackers,
-                ["--mode", "attack", "--receiver", receiver, "--value-wei", "0",
-                 "--gas", str(config["attackGas"]), "--gas-price-wei",
-                 str(config["priceUnitWei"] * config["attackPriceMultiplier"]),
-                 "--calldata-bytes", str(config["attackTailPaddingBytes"]),
-                 "--first-calldata-bytes", str(config["attackFirstPaddingBytes"]),
-                 "--send-order", config["attackSendOrder"], "--txs-per-sender",
-                 str(config["txsPerSender"])],
-                len(attackers) * config["txsPerSender"],
-                allow_rpc_errors=(args.client == "erigon"))
+            attack_flags = [
+                "--mode", "attack", "--receiver", receiver, "--value-wei", "0",
+                "--gas", str(config["attackGas"]), "--gas-price-wei",
+                str(config["priceUnitWei"] * config["attackPriceMultiplier"]),
+                "--calldata-bytes", str(config["attackTailPaddingBytes"]),
+                "--first-calldata-bytes", str(config["attackFirstPaddingBytes"]),
+                "--send-order", config["attackSendOrder"], "--txs-per-sender",
+                str(config["txsPerSender"]),
+            ]
+            if attack_waves is None:
+                prior.send(args.helper, rpc, out, "attack", attackers, attack_flags,
+                           len(attackers) * config["txsPerSender"],
+                           allow_rpc_errors=(args.client == "erigon"))
+            else:
+                broadcast_attack_waves(
+                    args, rpc, out, attackers, attack_flags, config,
+                    anchor_mono, stop, errors, markers, attack_waves)
         else:
             (out / "attack.jsonl").write_text("", encoding="utf-8")
         markers["injectionEndUnixMillis"] = int(time.time() * 1000)
         markers["injectionEndBlock"] = rpc.height()
         markers["attackWasBroadcast"] = args.mode == "attack"
+        first_wave_end = (markers["attackWaves"][0]["endUnixMillis"]
+                          if attack_waves and args.mode == "attack"
+                          else markers["injectionEndUnixMillis"])
         markers["attackBroadcastOverranFirstSlot"] = (
-            args.mode == "attack" and markers["injectionEndUnixMillis"] >=
+            args.mode == "attack" and first_wave_end >=
             anchor_unix_ms + (phase["preSlots"] + 1) * config["secondsPerSlot"] * 1000)
         save(out / "phase_markers.json", markers)
         if fresh_design:

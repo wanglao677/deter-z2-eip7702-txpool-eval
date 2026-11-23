@@ -115,8 +115,8 @@ effective config, pinned network manifest, and
 - `fresh_sender_per_slot.csv`: old/fresh submissions, admissions, unknown RPC
   outcomes, receipts and block activity.
 - `fresh_sender_tx_lifecycle.csv`: RPC status, first native `enter` layer,
-  promotions/demotions, final traced layer/drop and actual receipt.
-- `fresh_sender_layer_state.csv`: native layer counts and Ready/Sparse bytes.
+  promotions/demotions, final traced layer/drop and actual receipt. `traceConfirmedBlock` and `traceConfirmedOutsideReceiptHorizon` distinguish a native confirmation after the last collected receipt block from a receipt-proven inclusion. The aggregate appears in `fresh_sender_summary.json`.
+- `fresh_sender_layer_state.csv`: native layer counts and Ready/Sparse bytes at each consensus slot end (see `snapshotUnixMillis`). The pre-switch snapshot in `fresh_switch_state.json` is separately replayed at the planned switch time.
 - `fresh_nonce_balance.csv`: setup/final nonce, balance, code, accepted nonce
   range, fee relative to the switch block base fee.
 - `fresh_trace_audit.json`: checkpoint, lost-event checks and trace hash.

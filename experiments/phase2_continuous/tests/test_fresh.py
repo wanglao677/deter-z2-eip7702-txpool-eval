@@ -14,7 +14,7 @@ HERE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(HERE))
 from fresh_run import config_checked,base_plan
 from fresh_plan import plan_for_group,plan_checks,write_group_plan,copy_schedule
-from fresh_report import analyze_group, probe_context
+from fresh_report import analyze_group, probe_context, per_slot_layers
 from metrics import setup_fee_totals
 
 def jl(path,records):
@@ -83,6 +83,27 @@ class FreshTests(unittest.TestCase):
         self.assertEqual(c["attackFirstPaddingBytes"],0)
         self.assertEqual(c["attackTailPaddingBytes"],8192)
         self.assertEqual(c["secondsPerSlot"],300)
+    def test_layer_snapshot_uses_consensus_slot_boundary(self):
+        config=config_checked(HERE/"config_fresh_besu.json")
+        config["secondsPerSlot"]=1
+        h="0x"+"a"*64
+        events=[
+            dict(event="enter",seq=1,unixMillis=900,hash=h,layer="prioritized",
+                 layerCountAfter=1),
+            dict(event="leave",seq=2,unixMillis=1050,hash=h,layer="prioritized",
+                 reason="CONFIRMED",scope="POOL",layerCountAfter=0),
+        ]
+        anchor=dict(unixMillis=250,blockTimestamp=0)
+        by_hash={h:dict(transactionRole="OLD_NORMAL")}
+        slot=per_slot_layers(config,anchor,events,by_hash,1)[0]
+        self.assertEqual(slot["snapshotUnixMillis"],1000)
+        self.assertEqual(slot["prioritizedNormalOld"],1)
+        self.assertTrue(slot["layerCountConsistent"])
+        switch=per_slot_layers(config,anchor,events,by_hash,1,
+                               cutoff_origin_ms=anchor["unixMillis"])[0]
+        self.assertEqual(switch["snapshotUnixMillis"],1250)
+        self.assertEqual(switch["prioritizedNormalOld"],0)
+
     def test_offline_lifecycle_smoke(self):
         config=config_checked(HERE/"config_fresh_besu.json")
         config["secondsPerSlot"]=1

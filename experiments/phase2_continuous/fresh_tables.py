@@ -82,7 +82,7 @@ def tables(root):
     for g in ("B1","F1"):
         if g not in layers:continue
         switch=json.loads((root/g/"fresh_switch_state.json").read_text())
-        at=layers[g][switch["plannedSlot"]-1]
+        at=switch["layerBeforeSwitch"]
         last=layers[g][-1]
         C.append(dict(group=g,readyAttackTailAtSwitch=at["readyAttackTail"],
             readyOccupancyAtSwitch=float(at["readyUsedBytes"])/float(at["readyCapacityBytes"]),

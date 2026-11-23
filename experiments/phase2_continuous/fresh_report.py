@@ -16,8 +16,8 @@ from fresh_plan import plan_checks
 LIFECYCLE_FIELDS=("txHash","txHashSource","sender","nonce","transactionRole","submittedSlot",
  "submittedTimestamp","rpcAccepted","rpcError","firstObservedLayer","firstLayerTimestamp",
  "promotionCount","demotionCount","everPrioritized","finalLayer","dropReason","includedBlock",
- "includedSlot","receiptStatus","traceEvidenceComplete")
-LAYER_FIELDS=("relativeSlotIndex","prioritizedNormalOld","prioritizedNormalFresh",
+ "includedSlot","receiptStatus","traceConfirmedBlock","traceConfirmedOutsideReceiptHorizon","traceEvidenceComplete")
+LAYER_FIELDS=("relativeSlotIndex","snapshotUnixMillis","prioritizedNormalOld","prioritizedNormalFresh",
  "prioritizedAttack","readyNormalOld","readyNormalFresh","readyAttack","readyAttackTail",
  "sparseNormalOld","sparseNormalFresh","sparseAttack","readyUsedBytes",
  "readyCapacityBytes","sparseUsedBytes","sparseCapacityBytes",
@@ -77,12 +77,14 @@ def trace_evidence(folder,by_hash):
     evidence.pop("history",None)
     return evidence,events
 
-def per_slot_layers(config,anchor,events,by_hash,total):
+def per_slot_layers(config,anchor,events,by_hash,total,cutoff_origin_ms=None):
     seconds=config["secondsPerSlot"]; fs=config["freshSender"]
+    if cutoff_origin_ms is None:
+        cutoff_origin_ms=int(anchor.get("blockTimestamp",anchor["unixMillis"]//1000))*1000
     states={}; used={"ready":0,"sparse":0}; counts={"ready":0,"sparse":0,"prioritized":0}
     dropped=Counter(); result=[];pos=0
     for slot in range(total):
-        cutoff=anchor["unixMillis"]+(slot+1)*seconds*1000
+        cutoff=cutoff_origin_ms+(slot+1)*seconds*1000
         fresh_entries=fresh_promotions=0
         while pos<len(events) and int(events[pos].get("unixMillis",0))<cutoff:
             e=events[pos];pos+=1
@@ -105,6 +107,7 @@ def per_slot_layers(config,anchor,events,by_hash,total):
             if layer in used and "layerBytesAfter" in e:used[layer]=int(e["layerBytesAfter"])
         row={k:0 for k in LAYER_FIELDS}
         row["relativeSlotIndex"]=slot
+        row["snapshotUnixMillis"]=cutoff
         row["freshPrioritizedEntries"]=fresh_entries
         row["freshPromotionsToPrioritized"]=fresh_promotions
         row["readyUsedBytes"]=used["ready"];row["sparseUsedBytes"]=used["sparse"]
@@ -208,6 +211,7 @@ def analyze_group(root,group):
     for e in events:event_map[str(e.get("hash","")).lower()].append(e)
     block_to_slot={int(r["blockNumber"]):int(r["relativeSlotIndex"]) for r in slot_metrics if r["blockNumber"]}
     receipts={r["transactionHash"].lower():r for r in jsonl(folder/"block_receipts.jsonl")}
+    receipt_horizon_block=max(block_to_slot,default=-1)
     life=[];included=defaultdict(Counter);sent=defaultdict(Counter)
     for r in records:
         h=record_hash(r)
@@ -225,6 +229,9 @@ def analyze_group(root,group):
         inslot=block_to_slot.get(bn) if bn is not None else None
         if inslot is not None:included[inslot][role]+=1
         txevents=event_map[h]
+        confirmations=[e for e in txevents if e["event"]=="leave" and
+            str(e.get("scope","")).upper()=="POOL" and str(e.get("reason","")).upper()=="CONFIRMED"]
+        trace_confirmed_block=int(confirmations[-1]["poolBlockNumber"]) if confirmations and confirmations[-1].get("poolBlockNumber") is not None else None
         enters=[e for e in txevents if e["event"]=="enter"]
         prev=None;promotions=demotions=0
         for e in txevents:
@@ -246,6 +253,8 @@ def analyze_group(root,group):
             includedBlock=bn if bn is not None else "",
             includedSlot=inslot if inslot is not None else "",
             receiptStatus=receipt.get("status","") if receipt else "",
+            traceConfirmedBlock=trace_confirmed_block if trace_confirmed_block is not None else "",
+            traceConfirmedOutsideReceiptHorizon=bool(not receipt and trace_confirmed_block is not None and trace_confirmed_block>receipt_horizon_block),
             traceEvidenceComplete=True))
     state_by_hash={s["hash"]:s for s in evidence["states"]}
     for r in life:
@@ -277,7 +286,8 @@ def analyze_group(root,group):
         raise RuntimeError("Fresh/old receipt count does not match Phase 2 summary")
     switch=json.loads((folder/"fresh_switch_state.json").read_text())
     switch_slot=switch["plannedSlot"]
-    switch["layerBeforeSwitch"]=layer_rows[switch_slot-1]
+    switch["layerBeforeSwitch"]=per_slot_layers(config,anchor,events,by_hash,switch_slot,
+        cutoff_origin_ms=anchor["unixMillis"])[switch_slot-1]
     first_fresh_attempt=min((int(r["attemptUnixMillis"]) for r in records if r.get("transactionRole") in ("FRESH_NORMAL","FRESH_PROBE")),default=None)
     switch["firstFreshAttemptUnixMillis"]=first_fresh_attempt
     switch["liveSnapshotPrecedesFresh"]=switch["observedUnixMillis"]<=first_fresh_attempt if first_fresh_attempt is not None else None
@@ -288,6 +298,7 @@ def analyze_group(root,group):
     result=dict(group=group,planChecks=checks,traceComplete=True,
         layerMismatchSlots=[int(r["relativeSlotIndex"]) for r in layer_rows if not r["layerCountConsistent"]],
         probeCount=len(probes),
+        traceConfirmedOutsideReceiptHorizon=sum(r["traceConfirmedOutsideReceiptHorizon"] for r in life),
         freshNonce0=[r for r in life if r["transactionRole"] in ("FRESH_NORMAL","FRESH_PROBE") and int(r["nonce"])==0],
         switchState=switch,normalIncluded=int(json.loads((folder/"phase2_summary.json").read_text())["normalIncluded"]))
     result["freshNonce0Summary"]=dict(submitted=len(result["freshNonce0"]),

@@ -7,6 +7,9 @@ attack helper's signing and send order are unchanged; its records now include
 per-transaction attempt and completion timestamps. All RPC submission is
 restricted to loopback Kurtosis devnets.
 
+The matched Erigon 60-second Fresh Sender extension is documented in
+[ERIGON_FRESH_SENDER_EVALUATION.md](ERIGON_FRESH_SENDER_EVALUATION.md).
+
 ## Design and capacity budget
 
 Each group runs on a fresh, independent PoS devnet. The normal input plan is

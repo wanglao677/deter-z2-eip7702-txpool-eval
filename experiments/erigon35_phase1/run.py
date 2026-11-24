@@ -75,7 +75,9 @@ def validate(config):
 def trace_senders(config, seed):
     normal = scale.derive_accounts("n", config["normalSenders"], seed + ":erigon")
     attack = scale.derive_accounts("a", config["attackSenders"], seed + ":erigon")
-    return [row["address"] for row in normal + attack]
+    fresh = (scale.derive_accounts("f", config["freshSender"]["freshSenders"],
+                                   seed + ":erigon:fresh") if config.get("freshSender") else [])
+    return [row["address"] for row in normal + attack + fresh]
 
 
 def network_config(config, funder_address, seed):

@@ -251,8 +251,8 @@ def run(args):
         raise RuntimeError("Unknown normal fee mode")
     fresh_design = bool(config.get("freshSender"))
     group = (config["freshGroups"] if fresh_design else config["evaluationGroups"])[args.group]
-    if fresh_design and args.client != "besu":
-        raise RuntimeError("Fresh Sender evaluation currently supports only Besu")
+    if fresh_design and args.client not in ("besu", "erigon"):
+        raise RuntimeError("Unsupported Fresh Sender client")
     if (args.mode, args.delegate_case) != (group["mode"], group["delegateCase"]):
         raise RuntimeError("Group, attack mode or delegate mismatch")
     out = args.out.resolve()
@@ -271,7 +271,7 @@ def run(args):
     normal = scale.derive_accounts("n", config["normalSenders"], args.seed + ":" + args.client)
     fresh = []
     if fresh_design:
-        old, fresh = derive_fresh(scale, config, args.seed)
+        old, fresh = derive_fresh(scale, config, args.seed, args.client)
         if [a["address"] for a in old] != [a["address"] for a in normal]:
             raise RuntimeError("Old sender derivation changed")
     attackers = scale.derive_accounts("a", config["attackSenders"], args.seed + ":" + args.client)
@@ -377,7 +377,15 @@ def run(args):
                 attackFirstAccepted=len(first_hashes),
                 attackFirstIncluded=sum(bool(r and r.get("status") == "0x1") for r in first_receipts),
                 poolStatus=status,
-                layerStateSource="reconstructed from native LayerTrace at plannedUnixMillis after run"))
+                layerStateSource=("reconstructed from native LayerTrace at plannedUnixMillis after run"
+                                  if args.client == "besu" else
+                                  "aggregate txpool_status at switch; no per-transaction Erigon layer trace")))
+            if (args.client == "erigon" and args.mode == "attack" and
+                    config["freshSender"].get("requireAttackFirstIncluded", False) and
+                    (len(first_records) != config["attackSenders"] or
+                     len(first_hashes) != config["attackSenders"] or
+                     sum(bool(r and r.get("status") == "0x1") for r in first_receipts) != config["attackSenders"])):
+                raise RuntimeError("Attack First receipt checkpoint failed before Fresh Sender switch; evidence preserved")
             if group["senderPolicy"] == "probe-only":
                 probe_count = config["freshSender"]["probeSenders"]
                 recipients = normal_signer_addresses(fresh[:probe_count])

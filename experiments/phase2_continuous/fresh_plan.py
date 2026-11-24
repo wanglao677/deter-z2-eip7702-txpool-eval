@@ -12,10 +12,12 @@ def copy_schedule(source: Path, target: Path):
         shutil.copyfile(source, target)
 
 
-def derive_fresh(scale, config, seed):
+def derive_fresh(scale, config, seed, client="besu"):
+    if client not in ("besu", "erigon"):
+        raise ValueError("Unknown Fresh Sender client")
     count = config["freshSender"]["freshSenders"]
-    fresh = scale.derive_accounts("f", count, seed + ":besu:fresh")
-    old = scale.derive_accounts("n", config["normalSenders"], seed + ":besu")
+    fresh = scale.derive_accounts("f", count, seed + f":{client}:fresh")
+    old = scale.derive_accounts("n", config["normalSenders"], seed + f":{client}")
     if len({a["address"].lower() for a in old + fresh}) != len(old) + len(fresh):
         raise RuntimeError("Old and fresh normal senders overlap")
     return old, fresh

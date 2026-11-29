@@ -69,6 +69,11 @@ class Rpc:
     def batch(self, method, arguments):
         if not arguments:
             return []
+        # Erigon 3.5.0 limits a JSON-RPC batch to 100 requests by default.
+        # The Fresh Sender checkpoint queries 125 Attack First receipts.
+        if len(arguments) > 100:
+            return [result for start in range(0, len(arguments), 100)
+                    for result in self.batch(method, arguments[start:start + 100])]
         response = self.request([dict(jsonrpc="2.0", id=i, method=method, params=params) for i, params in enumerate(arguments)])
         if not isinstance(response, list):
             raise RuntimeError(f"{method}: batch response is not a list")

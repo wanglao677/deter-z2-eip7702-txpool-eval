@@ -188,6 +188,35 @@ class WorkloadTests(unittest.TestCase):
         rpc.request = lambda request: [dict(id=1, result="second"), dict(id=0, result="first")]
         self.assertEqual(rpc.batch("eth_getBalance", [[], []]), ["first", "second"])
 
+    def test_rpc_splits_125_receipts_at_100_and_keeps_order(self):
+        rpc = Rpc("unused")
+        batches = []
+
+        def reply(request):
+            batches.append(request)
+            return [dict(id=item["id"], result=item["params"][0])
+                    for item in reversed(request)]
+
+        rpc.request = reply
+        hashes = [f"tx-{i}" for i in range(125)]
+        self.assertEqual(rpc.batch("eth_getTransactionReceipt", [[h] for h in hashes]), hashes)
+        self.assertEqual([len(batch) for batch in batches], [100, 25])
+
+    def test_rpc_split_batch_still_rejects_incomplete_response(self):
+        rpc = Rpc("unused")
+        calls = 0
+
+        def reply(request):
+            nonlocal calls
+            calls += 1
+            return [dict(id=item["id"], result=item["params"][0])
+                    for item in request[:-1]] if calls == 2 else [
+                        dict(id=item["id"], result=item["params"][0]) for item in request]
+
+        rpc.request = reply
+        with self.assertRaisesRegex(RuntimeError, "incomplete/duplicate"):
+            rpc.batch("eth_getTransactionReceipt", [[str(i)] for i in range(125)])
+
     def test_rpc_batch_error_not_treated_as_absence(self):
         rpc = Rpc("unused")
         rpc.request = lambda request: [dict(id=0, error={"message": "unavailable"})]

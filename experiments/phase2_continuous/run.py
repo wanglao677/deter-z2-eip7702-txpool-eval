@@ -70,7 +70,7 @@ def load_config(args):
             raise RuntimeError(f"Invalid phase2.{key}")
     if not 0 < phase["maxNormalGasBudgetBps"] < 10_000:
         raise RuntimeError("maxNormalGasBudgetBps must be below 10000")
-    supported_slots = (300,) if args.client == "besu" else (60, 300)
+    supported_slots = (60, 300)
     if type(config.get("secondsPerSlot")) is not int or config["secondsPerSlot"] not in supported_slots:
         raise RuntimeError(f"Phase 2 {args.client} supports slot durations {supported_slots}")
     return config

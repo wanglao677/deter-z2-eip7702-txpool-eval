@@ -237,13 +237,16 @@ def setup(args, config, rpc, normal, attackers, funder, out, planned):
 
 
 def broadcast_attack_waves(args, rpc, out, attackers, attack_flags, config,
-                           anchor_mono, stop, errors, markers, attack_waves):
+                           anchor_mono, stop, errors, markers, attack_waves,
+                           before_second_wave=None):
     markers["attackWaves"] = []
     (out / "attack.jsonl").write_text("", encoding="utf-8")
     sender_offset = 0
     previous_end_block = None
     for i, wave in enumerate(attack_waves):
         if i:
+            if i == 1 and before_second_wave is not None:
+                before_second_wave()
             wave_at = anchor_mono + wave["slot"] * config["secondsPerSlot"]
             if not sleep_until(wave_at, stop, errors):
                 raise RuntimeError(f"Interrupted before attack wave {i}")
@@ -298,6 +301,10 @@ def run(args):
         raise RuntimeError("Unknown normal fee mode")
     fresh_design = bool(config.get("freshSender"))
     group = (config["freshGroups"] if fresh_design else config["evaluationGroups"])[args.group]
+    attack_profile = group.get("attackProfile", "four")
+    if attack_profile not in ("four", "single") or (attack_profile == "single" and
+            (not config.get("evaluationV2") or args.mode != "attack")):
+        raise RuntimeError("Unsupported attack profile for this group")
     if fresh_design and args.client != "besu":
         raise RuntimeError("Fresh Sender evaluation currently supports only Besu")
     if (args.mode, args.delegate_case) != (group["mode"], group["delegateCase"]):
@@ -377,7 +384,32 @@ def run(args):
     sender.start()
     observer.start()
     markers = dict(anchorUnixMillis=anchor_unix_ms, anchorBlock=anchor_block, anchorSlot=anchor_slot,
-                   plannedInjectionOffsetSlots=phase["preSlots"], group=args.group)
+                   plannedInjectionOffsetSlots=phase["preSlots"], group=args.group,
+                   attackProfile=attack_profile)
+
+    def record_v2_switch():
+        switch_slot = config["freshSender"]["switchSlot"]
+        switch_at = anchor_mono + switch_slot * config["secondsPerSlot"]
+        # Capture the live pool before the first fresh nonce-0 attempt.
+        if not sleep_until(switch_at - 2, stop, errors):
+            raise RuntimeError("Interrupted before Fresh Sender switch snapshot")
+        status = rpc.call("txpool_status")
+        observed = int(time.time() * 1000)
+        block = rpc.height()
+        attacks = [json.loads(line) for line in (out / "attack.jsonl").read_text().splitlines()]
+        first = [r for r in attacks if int(r.get("nonce", -1)) == 1]
+        hashes = [r["hash"] for r in first if r.get("hash")]
+        save(out / "fresh_switch_state.json", dict(
+            plannedSlot=switch_slot,
+            plannedUnixMillis=anchor_unix_ms + switch_slot * config["secondsPerSlot"] * 1000,
+            observedUnixMillis=observed, observedBlock=block,
+            attackBroadcastComplete=args.mode == "attack" and attack_profile == "single",
+            attackFirstRecords=len(first), attackFirstAccepted=len(hashes),
+            attackFirstIncluded=None,
+            attackFirstReceiptTiming="deferred to post-run canonical block audit",
+            poolStatus=status,
+            layerStateSource="reconstructed from native LayerTrace at observedUnixMillis after run"))
+
     try:
         inject_at = anchor_mono + phase["preSlots"] * config["secondsPerSlot"]
         if not sleep_until(inject_at, stop, errors):
@@ -394,27 +426,33 @@ def run(args):
                 "--send-order", config["attackSendOrder"], "--txs-per-sender",
                 str(config["txsPerSender"]),
             ]
-            if attack_waves is None:
-                prior.send(args.helper, rpc, out, "attack", attackers, attack_flags,
-                           len(attackers) * config["txsPerSender"],
+            if attack_waves is None or attack_profile == "single":
+                cohort = attackers[:125] if attack_profile == "single" else attackers
+                prior.send(args.helper, rpc, out, "attack", cohort, attack_flags,
+                           len(cohort) * config["txsPerSender"],
                            allow_rpc_errors=(args.client == "erigon"))
             else:
                 broadcast_attack_waves(
                     args, rpc, out, attackers, attack_flags, config,
-                    anchor_mono, stop, errors, markers, attack_waves)
+                    anchor_mono, stop, errors, markers, attack_waves,
+                    before_second_wave=record_v2_switch if config.get("evaluationV2") else None)
         else:
             (out / "attack.jsonl").write_text("", encoding="utf-8")
-        markers["injectionEndUnixMillis"] = int(time.time() * 1000)
-        markers["injectionEndBlock"] = rpc.height()
+        injection_end_ms = int(time.time() * 1000)
+        injection_end_block = rpc.height()
+        if config.get("evaluationV2") and not (out / "fresh_switch_state.json").exists():
+            record_v2_switch()
+        markers["injectionEndUnixMillis"] = injection_end_ms
+        markers["injectionEndBlock"] = injection_end_block
         markers["attackWasBroadcast"] = args.mode == "attack"
         first_wave_end = (markers["attackWaves"][0]["endUnixMillis"]
-                          if attack_waves and args.mode == "attack"
+                          if attack_waves and attack_profile == "four" and args.mode == "attack"
                           else markers["injectionEndUnixMillis"])
         markers["attackBroadcastOverranFirstSlot"] = (
             args.mode == "attack" and first_wave_end >=
             anchor_unix_ms + (phase["preSlots"] + 1) * config["secondsPerSlot"] * 1000)
         save(out / "phase_markers.json", markers)
-        if fresh_design:
+        if fresh_design and not config.get("evaluationV2"):
             switch_slot = config["freshSender"]["probeSlot"] if group["senderPolicy"] == "probe-only" else config["freshSender"]["switchSlot"]
             switch_at = anchor_mono + switch_slot * config["secondsPerSlot"]
             if not sleep_until(switch_at, stop, errors):

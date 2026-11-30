@@ -287,14 +287,25 @@ def analyze_group(root,group):
         raise RuntimeError("Fresh/old receipt count does not match Phase 2 summary")
     switch=json.loads((folder/"fresh_switch_state.json").read_text())
     switch_slot=switch["plannedSlot"]
+    planned_cutoff = int(switch.get("plannedUnixMillis",
+        anchor["unixMillis"] + switch_slot * config["secondsPerSlot"] * 1000))
+    snapshot_cutoff = (int(switch["observedUnixMillis"]) if config.get("evaluationV2")
+                       else planned_cutoff)
     switch["layerBeforeSwitch"]=per_slot_layers(config,anchor,events,by_hash,switch_slot,
-        cutoff_origin_ms=anchor["unixMillis"])[switch_slot-1]
+        cutoff_origin_ms=snapshot_cutoff-switch_slot*config["secondsPerSlot"]*1000)[switch_slot-1]
+    switch["layerStateSource"]=f"reconstructed from native LayerTrace before {snapshot_cutoff} Unix ms"
     first_fresh_attempt=min((int(r["attemptUnixMillis"]) for r in records if r.get("transactionRole") in ("FRESH_NORMAL","FRESH_PROBE")),default=None)
     switch["firstFreshAttemptUnixMillis"]=first_fresh_attempt
     switch["liveSnapshotPrecedesFresh"]=switch["observedUnixMillis"]<=first_fresh_attempt if first_fresh_attempt is not None else None
-    attack_group = group in ("B1","F1","P1")
+    switch["snapshotLeadMillis"]=(first_fresh_attempt-int(switch["observedUnixMillis"])
+                                  if first_fresh_attempt is not None else None)
+    detail = config["freshGroups"][group]
+    attack_group = detail["mode"] == "attack"
+    expected_at_switch = (125 if detail.get("attackProfile") == "single" else
+                          config["attackSenders"])
     switch["expectedAttackFirstIncluded"] = (
-        switch["attackFirstIncluded"] == config["attackSenders"] if attack_group else None)
+        switch["attackFirstIncluded"] == expected_at_switch
+        if attack_group and not config.get("evaluationV2") else None)
     switch["expected125AttackFirstIncluded"] = (
         switch["expectedAttackFirstIncluded"] if attack_group and not config.get("attackWaves") else None)
     (folder/"fresh_switch_state.json").write_text(json.dumps(switch,indent=2)+"\n")
@@ -306,7 +317,7 @@ def analyze_group(root,group):
         traceConfirmedOutsideReceiptHorizon=sum(r["traceConfirmedOutsideReceiptHorizon"] for r in life),
         freshNonce0=[r for r in life if r["transactionRole"] in ("FRESH_NORMAL","FRESH_PROBE") and int(r["nonce"])==0],
         switchState=switch,normalIncluded=int(json.loads((folder/"phase2_summary.json").read_text())["normalIncluded"]))
-    if config.get("attackWaves") and group in ("B1","F1"):
+    if config.get("attackWaves") and attack_group and detail.get("attackProfile") != "single":
         result["fourBlockAudit"]=audit_four_blocks(config,folder,slot_metrics)
     result["freshNonce0Summary"]=dict(submitted=len(result["freshNonce0"]),
         admitted=sum(r["rpcAccepted"] is True for r in result["freshNonce0"]),
@@ -320,12 +331,16 @@ def analyze_group(root,group):
 
 def compare_groups(root):
     root=Path(root); groups={}
-    for g in ("B0","B1","F0","F1","P1"):
+    config=json.loads((root/"config.json").read_text())
+    for g in config["freshGroups"]:
         p=root/g/"fresh_sender_summary.json"
         if p.exists():groups[g]=json.loads(p.read_text())
     sha={r["planChecks"]["arrivalAndPriceSha256"] for r in groups.values()}
     if len(sha)>1:raise RuntimeError("Group arrival plans differ")
     from fresh_tables import tables
     result=dict(groups=groups,arrivalAndPriceSha256=next(iter(sha),None),tables=tables(root))
+    if config.get("evaluationV2"):
+        from v2_report import summarize_v2
+        result["evaluationV2"]=summarize_v2(root,groups)
     (root/"fresh_comparison.json").write_text(json.dumps(result,indent=2)+"\n")
     return result

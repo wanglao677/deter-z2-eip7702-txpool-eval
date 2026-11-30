@@ -25,6 +25,7 @@ def config_checked(path):
     original = json.loads((HERE/"config_besu.json").read_text())
     waves = wave_plan(config)
     permitted_changes = (("name","phase2") if config.get("diagnosticOnly") else
+                         ("name","secondsPerSlot","attackSenders") if config.get("evaluationV2") else
                          ("name","attackSenders") if waves else ("name",))
     for key, value in original.items():
         if key not in permitted_changes and config.get(key) != value:
@@ -36,8 +37,23 @@ def config_checked(path):
     fs = config["freshSender"]
     if fs["freshSenders"] != config["normalSenders"] or not 0 < fs["probeSenders"] <= fs["freshSenders"]:
         raise RuntimeError("Fresh sender or probe count is invalid")
-    if fs["switchSlot"] != (15 if waves else 12) or fs["probeSlot"] != 12:
+    expected_switch = 11 if config.get("evaluationV2") else (15 if waves else 12)
+    if fs["switchSlot"] != expected_switch or fs["probeSlot"] != 12:
         raise RuntimeError("Fresh switch/probe slot differs from the selected profile")
+    if config.get("evaluationV2"):
+        if not waves or config["secondsPerSlot"] != 60 or config["attackSenders"] != 200:
+            raise RuntimeError("The new evaluation requires four-wave Besu with 60-second slots")
+        expected_groups = {
+            "B0": dict(mode="baseline",delegateCase="alice-sender",senderPolicy="original"),
+            "B1": dict(mode="attack",delegateCase="alice-sender",senderPolicy="original"),
+            "F0": dict(mode="baseline",delegateCase="alice-sender",senderPolicy="fresh-after-switch"),
+            "F1": dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch"),
+            "S1": dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch",attackProfile="single"),
+            "N1": dict(mode="attack",delegateCase="alice-no-drain",senderPolicy="fresh-after-switch"),
+            "P1": dict(mode="attack",delegateCase="alice-sender",senderPolicy="probe-only"),
+        }
+        if config["freshGroups"] != expected_groups:
+            raise RuntimeError("New evaluation group controls differ from the pinned design")
     if config["freshGroups"]["F1"] != dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch"):
         raise RuntimeError("F1 attack mapping changed")
     return config
@@ -50,7 +66,7 @@ def base_plan(config, seed):
 def plan_info(config, seed):
     old, fresh, rows = base_plan(config, seed)
     result = {}
-    for group in ("B0","B1","F0","F1","P1"):
+    for group in config["freshGroups"]:
         policy = config["freshGroups"][group]["senderPolicy"]
         group_rows = plan_for_group(rows, old, fresh, policy, config["freshSender"]["switchSlot"])
         result[group] = plan_checks(group_rows)
@@ -70,13 +86,14 @@ def main():
     p.add_argument("--key-csv",type=Path)
     args=p.parse_args()
     config=config_checked(args.config)
-    groups = list(DEFAULT_GROUPS) if args.group=="all" else args.group.split(",")
+    groups = ([g for g in config["freshGroups"] if g != "P1"] if config.get("evaluationV2")
+              else list(DEFAULT_GROUPS)) if args.group=="all" else args.group.split(",")
     if config.get("diagnosticOnly") and groups != ["P1"]:
         p.error("Diagnostic config runs only the isolated P1 probe")
     if not config.get("diagnosticOnly") and "P1" in groups:
         p.error("Use config_fresh_probe_besu.json for the isolated P1 probe")
     if not groups or len(set(groups))!=len(groups) or any(g not in config["freshGroups"] for g in groups):
-        p.error("Select unique B0,B1,F0,F1,P1 groups")
+        p.error("Select unique groups from " + ",".join(config["freshGroups"]))
     checks=plan_info(config,args.seed)
     if args.action=="plan":
         print(json.dumps(dict(config=config,planChecks=checks),indent=2))
@@ -88,6 +105,8 @@ def main():
             raise RuntimeError("Report config mismatch")
         for g in groups:
             if (args.out/g/"phase2_summary.json").exists():
+                if config.get("evaluationV2"):
+                    phase2.audit_group(args.out,g)
                 analyze_group(args.out,g)
         print(json.dumps(compare_groups(args.out),indent=2))
         return
@@ -128,6 +147,8 @@ def main():
         detail=config["freshGroups"][g]
         phase2.run_group(args,config,root,build,g,mode_delegate=(detail["mode"],detail["delegateCase"]),
                          schedule_path=path)
+        if config.get("evaluationV2"):
+            phase2.audit_group(root,g)
         analyze_group(root,g)
         print(f"Completed {g}; report saved in {root/g}",flush=True)
     print(json.dumps(compare_groups(root),indent=2),flush=True)

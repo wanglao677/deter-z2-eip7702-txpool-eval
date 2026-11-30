@@ -29,8 +29,10 @@ def wave_plan(config):
         raise RuntimeError("Four-wave attack preserves the first-0/tail-8KiB payload design")
     if phase["attackSlots"] < 5:
         raise RuntimeError("Attack observation must extend beyond the four injection slots")
-    if "freshSender" in config and config["freshSender"]["switchSlot"] != phase["preSlots"] + 5:
-        raise RuntimeError("Fresh Sender switch must follow all four attack-first blocks")
+    if "freshSender" in config:
+        expected_switch = phase["preSlots"] + (1 if config.get("evaluationV2") else 5)
+        if config["freshSender"]["switchSlot"] != expected_switch:
+            raise RuntimeError("Fresh Sender switch differs from the selected profile")
     return expected
 
 

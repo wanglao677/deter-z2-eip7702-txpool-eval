@@ -15,6 +15,7 @@ import run as phase2
 from erigon_fresh_report import analyze_group, compare_groups
 from fresh_plan import derive_fresh, plan_checks, plan_for_group, write_group_plan
 from plan import schedule, write_schedule
+from four_block import wave_plan
 
 CONFIG = HERE / "config_fresh_erigon_60s.json"
 GROUPS = ("E0", "E1", "E2")
@@ -28,19 +29,39 @@ EXPECTED_GROUPS = {
 def config_checked(path: Path) -> dict:
     config = json.loads(path.read_text())
     original = json.loads((HERE / "config_erigon_60s.json").read_text())
-    if set(config) != set(original) | {"freshSender", "freshGroups"}:
-        raise RuntimeError("Erigon Fresh config must change only name and add Fresh fields")
+    v2 = bool(config.get("evaluationV2"))
+    additions = {"freshSender", "freshGroups"}
+    if v2:
+        additions |= {"attackWaves", "evaluationV2"}
+    if set(config) != set(original) | additions:
+        raise RuntimeError("Erigon Fresh config contains unexpected controls")
+    allowed = {"name", "attackSenders"} if v2 else {"name"}
     for key, value in original.items():
-        if key != "name" and config[key] != value:
+        if key not in allowed and config[key] != value:
             raise RuntimeError(f"Erigon Fresh design changed original control: {key}")
     fresh = config["freshSender"]
-    if fresh != dict(switchSlot=12, freshSenders=original["normalSenders"],
-                     requireAttackFirstIncluded=True):
+    expected_fresh = dict(switchSlot=11 if v2 else 12,
+                          freshSenders=original["normalSenders"],
+                          requireAttackFirstIncluded=not v2)
+    if fresh != expected_fresh:
         raise RuntimeError("Fresh Sender switch/checkpoint parameters changed")
-    if config["freshGroups"] != EXPECTED_GROUPS:
-        raise RuntimeError("Erigon Fresh group mapping changed")
-    if not config["name"].startswith("phase2-erigon-fresh-sender"):
-        raise RuntimeError("Unexpected Erigon Fresh experiment name")
+    if v2:
+        expected_groups = dict(EXPECTED_GROUPS)
+        expected_groups["E3"] = dict(mode="attack", delegateCase="alice-sender",
+                                      senderPolicy="fresh-after-switch", attackProfile="single")
+        expected_groups["E4"] = dict(mode="attack", delegateCase="alice-no-drain",
+                                      senderPolicy="fresh-after-switch")
+        expected_groups["E5"] = dict(mode="baseline", delegateCase="alice-sender",
+                                      senderPolicy="original")
+        if (config["attackSenders"] != 200 or config["freshGroups"] != expected_groups or
+                config["name"] != "phase2-erigon-fourwave-fresh-60s" or
+                wave_plan(config) is None):
+            raise RuntimeError("Erigon four-wave evaluation differs from pinned design")
+    else:
+        if config["freshGroups"] != EXPECTED_GROUPS:
+            raise RuntimeError("Erigon Fresh group mapping changed")
+        if not config["name"].startswith("phase2-erigon-fresh-sender"):
+            raise RuntimeError("Unexpected Erigon Fresh experiment name")
     return config
 
 
@@ -51,7 +72,7 @@ def plans(config: dict, seed: str):
         group: plan_for_group(base, old, fresh,
                               config["freshGroups"][group]["senderPolicy"],
                               config["freshSender"]["switchSlot"])
-        for group in GROUPS
+        for group in config["freshGroups"]
     }
     checks = {group: plan_checks(rows) for group, rows in per_group.items()}
     if len({row["arrivalAndPriceSha256"] for row in checks.values()}) != 1:
@@ -60,6 +81,12 @@ def plans(config: dict, seed: str):
         raise RuntimeError("Fresh baseline and attack sender/nonce plans differ")
     if checks["E1"]["senderNonceSha256"] == checks["E2"]["senderNonceSha256"]:
         raise RuntimeError("Old and fresh sender plans unexpectedly match")
+    if config.get("evaluationV2"):
+        for group in ("E3", "E4"):
+            if checks[group]["senderNonceSha256"] != checks["E2"]["senderNonceSha256"]:
+                raise RuntimeError("Four-wave Fresh controls have changed sender/nonce plans")
+        if checks["E5"]["senderNonceSha256"] != checks["E1"]["senderNonceSha256"]:
+            raise RuntimeError("Old baseline and four-wave attack sender plans differ")
     return base, per_group, checks
 
 
@@ -76,9 +103,10 @@ def main():
     parser.add_argument("--key-csv", type=Path)
     args = parser.parse_args()
     config = config_checked(args.config)
-    selected = list(GROUPS) if args.group == "all" else args.group.split(",")
-    if not selected or len(set(selected)) != len(selected) or any(g not in GROUPS for g in selected):
-        parser.error("--group must contain unique E0,E1,E2 names or all")
+    available = tuple(config["freshGroups"])
+    selected = list(available) if args.group == "all" else args.group.split(",")
+    if not selected or len(set(selected)) != len(selected) or any(g not in available for g in selected):
+        parser.error("--group must contain unique " + ",".join(available) + " names or all")
     base, per_group, checks = plans(config, args.seed)
     if args.action == "plan":
         print(json.dumps(dict(config=config, normalTransactions=len(base), planChecks=checks), indent=2))

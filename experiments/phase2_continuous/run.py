@@ -23,6 +23,7 @@ sys.path.insert(0, str(BESU))
 sys.path.insert(0, str(LEGACY))
 import mp_exp5_7702_scale_pos as scale
 from normal_fee import parameters as fee_parameters
+from four_block import wave_plan
 from metrics import jsonl, setup_fee_totals, summarize_slots
 from plan import schedule, write_schedule
 
@@ -54,8 +55,9 @@ def load_config(args):
     if config.get("evaluationGroups") != {g: dict(mode=m, delegateCase=d)
                                           for g, (m, d) in GROUPS.items()}:
         raise RuntimeError("Phase 2 G0/G1/G2 group mapping changed")
-    if config["attackSenders"] != 125 or config["txsPerSender"] != 128:
-        raise RuntimeError("Attack strength must remain 125 x 128")
+    if args.client != "besu" and config.get("attackWaves") is not None:
+        raise RuntimeError("Four-wave profile is Besu-only")
+    wave_plan(config)
     if config["attackFirstPaddingBytes"] != 0:
         raise RuntimeError("First attack transaction must have no padding")
     if args.fee_mode:
@@ -68,7 +70,7 @@ def load_config(args):
             raise RuntimeError(f"Invalid phase2.{key}")
     if not 0 < phase["maxNormalGasBudgetBps"] < 10_000:
         raise RuntimeError("maxNormalGasBudgetBps must be below 10000")
-    supported_slots = (300,) if args.client == "besu" else (60, 300)
+    supported_slots = (60, 300)
     if type(config.get("secondsPerSlot")) is not int or config["secondsPerSlot"] not in supported_slots:
         raise RuntimeError(f"Phase 2 {args.client} supports slot durations {supported_slots}")
     return config

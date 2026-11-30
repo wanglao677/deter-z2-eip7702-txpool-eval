@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from fresh_plan import plan_checks
+from four_block import audit_four_blocks
 from metrics import classify_submission, jsonl, number
 
 GROUPS = ("E0", "E1", "E2")
@@ -48,10 +49,17 @@ def reject_category(record):
 
 def analyze_group(root: Path, group: str):
     root = Path(root)
-    if group not in GROUPS:
-        raise ValueError("Unknown Erigon Fresh group")
     folder = root / group
     config = json.loads((root / "config.json").read_text())
+    details = config.get("freshGroups") or {
+        "E0": dict(mode="baseline", senderPolicy="fresh-after-switch", delegateCase="alice-sender"),
+        "E1": dict(mode="attack", senderPolicy="original", delegateCase="alice-sender"),
+        "E2": dict(mode="attack", senderPolicy="fresh-after-switch", delegateCase="alice-sender"),
+    }
+    if group not in details:
+        raise ValueError("Unknown Erigon Fresh group")
+    detail = details[group]
+    attack_group = detail["mode"] == "attack"
     if config.get("erigonVersion") != "3.5.0":
         raise RuntimeError("Erigon Fresh report requires 3.5.0")
     plan = jsonl(folder / "normal_schedule.jsonl")
@@ -71,9 +79,9 @@ def analyze_group(root: Path, group: str):
     markers = json.loads((folder / "phase_markers.json").read_text())
     if switch["plannedSlot"] != config["freshSender"]["switchSlot"]:
         raise RuntimeError("Fresh switch slot differs from config")
-    if bool(markers["attackWasBroadcast"]) != (group != "E0"):
+    if bool(markers["attackWasBroadcast"]) != attack_group:
         raise RuntimeError("Attack marker differs from Erigon Fresh group")
-    if group != "E0" and (switch["attackFirstRecords"] != config["attackSenders"] or
+    if attack_group and not config.get("evaluationV2") and (switch["attackFirstRecords"] != config["attackSenders"] or
                           switch["attackFirstAccepted"] != config["attackSenders"] or
                           switch["attackFirstIncluded"] != config["attackSenders"]):
         raise RuntimeError("Attack First checkpoint not confirmed before Fresh switch")
@@ -196,10 +204,10 @@ def analyze_group(root: Path, group: str):
                           rejected=sum(row["rpcStatus"] == "rejected" for row in nonce0),
                           unknown=sum(row["rpcStatus"] == "unknown" for row in nonce0),
                           included=sum(row["finalObservation"] == "INCLUDED" for row in nonce0))
-    if group in ("E0", "E2") and len(nonce0) != config["freshSender"]["freshSenders"]:
+    if detail["senderPolicy"] == "fresh-after-switch" and len(nonce0) != config["freshSender"]["freshSenders"]:
         raise RuntimeError("Not every fresh sender attempted nonce 0")
-    if group == "E1" and nonce0:
-        raise RuntimeError("Old-sender control unexpectedly sent Fresh transactions")
+    if detail["senderPolicy"] == "original" and nonce0:
+        raise RuntimeError("Old-sender group unexpectedly sent Fresh transactions")
     after = config["freshSender"]["switchSlot"]
     post = config["phase2"]["preSlots"] + config["phase2"]["attackSlots"]
     post_injection = {
@@ -214,13 +222,16 @@ def analyze_group(root: Path, group: str):
                 "normalOutsideObservation", "attackOutsideObservation"):
         if number(summary.get(key, 0)):
             quality_issues.append(key)
-    if group != "E0":
+    if attack_group:
         if summary["attackBroadcastOverranFirstSlot"]:
             quality_issues.append("attackBroadcastOverranFirstSlot")
         if not attack_plan_sha:
             quality_issues.append("attackPlanMissing")
-        if number(summary.get("receiverBalanceDeltaWei", 0)) <= 0:
+        receiver_delta = number(summary.get("receiverBalanceDeltaWei", 0))
+        if detail["delegateCase"] == "alice-sender" and receiver_delta <= 0:
             quality_issues.append("drainReceiverDeltaMissing")
+        if detail["delegateCase"] == "alice-no-drain" and receiver_delta != 0:
+            quality_issues.append("noDrainReceiverDeltaNonzero")
     result = dict(group=group, planChecks=checks, switchState=switch,
                   qualityIssues=quality_issues, attackPlanSha256=attack_plan_sha,
                   attackBroadcastOverranFirstSlot=summary["attackBroadcastOverranFirstSlot"],
@@ -234,12 +245,19 @@ def analyze_group(root: Path, group: str):
                   rejectReasons={f"{role}:{category}": count for (role, category), count in sorted(reasons.items())},
                   finalFreshOnchainNonce={row["label"]: number(row["nonce"]) for row in fresh_final.values()},
                   poolStatusScope="aggregate Erigon txpool_status only; no per-transaction pool layer or drop proof")
+    if config.get("evaluationV2") and attack_group and detail.get("attackProfile") != "single":
+        result["fourBlockAudit"] = audit_four_blocks(config, folder, metric_rows)
     (folder / "erigon_fresh_summary.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 
 
 def compare_groups(root: Path):
     root = Path(root)
+    config_path = root / "config.json"
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    if config.get("evaluationV2"):
+        from erigon_v2_report import compare_v2
+        return compare_v2(root)
     groups = {}
     slots = {}
     for group in GROUPS:

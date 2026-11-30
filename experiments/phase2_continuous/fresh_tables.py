@@ -48,17 +48,22 @@ def nonce_balance(folder,config):
 
 def tables(root):
     root=Path(root); rows={};layers={};life={}
-    for g in ("B0","B1","F0","F1","P1"):
+    config=json.loads((root/"config.json").read_text())
+    details=config["freshGroups"]
+    attacked=[g for g,v in details.items() if v["mode"]=="attack" and v["senderPolicy"]!="probe-only"]
+    fresh=[g for g,v in details.items() if v["senderPolicy"]=="fresh-after-switch"]
+    for g in details:
         d=root/g
         if (d/"fresh_sender_per_slot.csv").exists():
             rows[g]=read(d/"fresh_sender_per_slot.csv")
             layers[g]=read(d/"fresh_sender_layer_state.csv")
             life[g]=read(d/"fresh_sender_tx_lifecycle.csv")
     A=[]
-    for g in ("B1","F1"):
+    for g in attacked:
         if g not in rows:continue
-        during=[r for r in rows[g] if int(r["relativeSlotIndex"])>=12]
-        normal=[r for r in life[g] if r["transactionRole"] in ("OLD_NORMAL","FRESH_NORMAL") and int(r["submittedSlot"])>=12]
+        switch_slot=int(json.loads((root/g/"fresh_switch_state.json").read_text())["plannedSlot"])
+        during=[r for r in rows[g] if int(r["relativeSlotIndex"])>=switch_slot]
+        normal=[r for r in life[g] if r["transactionRole"] in ("OLD_NORMAL","FRESH_NORMAL") and int(r["submittedSlot"])>=switch_slot]
         streak=best=0;first=""
         for r in during:
             n=int(r["oldNormalIncluded"])+int(r["freshNormalIncluded"])
@@ -71,7 +76,7 @@ def tables(root):
             finalInPool=sum(r["finalLayer"] in ("prioritized","ready","sparse") for r in normal),
             longestZeroInclusionSlots=best,firstRecoverySlot=first if first!="" else "NOT_OBSERVED"))
     B=[]
-    for g in ("F0","F1"):
+    for g in fresh:
         if g not in life:continue
         zero=[r for r in life[g] if r["transactionRole"]=="FRESH_NORMAL" and int(r["nonce"])==0]
         B.append(dict(group=g,nonceZeroSubmitted=len(zero),nonceZeroAdmitted=sum(r["rpcAccepted"]=="True" for r in zero),
@@ -79,7 +84,7 @@ def tables(root):
             nonceZeroIncluded=sum(r["includedBlock"]!="" for r in zero),
             nonceZeroNotIncluded=sum(r["includedBlock"]=="" for r in zero)))
     C=[]
-    for g in ("B1","F1"):
+    for g in attacked:
         if g not in layers:continue
         switch=json.loads((root/g/"fresh_switch_state.json").read_text())
         at=switch["layerBeforeSwitch"]

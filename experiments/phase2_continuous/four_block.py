@@ -7,16 +7,39 @@ from collections import Counter
 from pathlib import Path
 
 WAVE_SENDER_COUNTS = (125, 25, 25, 25)
+PILOT_WAVE_SENDER_COUNTS = (125, 125, 125, 125)
 
 
-def wave_plan(config):
+def wave_plan(config, profile="four"):
     """Return the four-wave plan, or None for the unchanged one-burst profile."""
     raw = config.get("attackWaves")
     if raw is None:
+        if profile != "four":
+            raise RuntimeError("Attack profile requires a four-wave config")
         if config["attackSenders"] != 125 or config["txsPerSender"] != 128:
             raise RuntimeError("The original attack must remain 125 x 128")
         return None
     phase = config["phase2"]
+    if config.get("strengthPilot"):
+        strong = [{"slot": phase["preSlots"] + i, "senders": n}
+                  for i, n in enumerate(PILOT_WAVE_SENDER_COUNTS)]
+        control = [{"slot": phase["preSlots"] + i, "senders": n}
+                   for i, n in enumerate(WAVE_SENDER_COUNTS)]
+        if (config.get("erigonVersion") != "3.5.0" or raw != strong or
+                config.get("controlAttackWaves") != control or
+                config["attackSenders"] != 500 or config["txsPerSender"] != 128 or
+                config["attackFirstPaddingBytes"] != 0 or
+                config["attackTailPaddingBytes"] != 0 or
+                config["freshSender"]["switchSlot"] != phase["preSlots"] - 1 or
+                phase["attackSlots"] != 6 or phase["postSlots"] != 2):
+            raise RuntimeError("Erigon strength pilot differs from the pinned design")
+        if profile == "control":
+            return control
+        if profile == "four":
+            return strong
+        raise RuntimeError("Unknown Erigon strength-pilot profile")
+    if profile != "four":
+        raise RuntimeError("Control profile is only valid for the strength pilot")
     expected = [
         {"slot": phase["preSlots"] + i, "senders": count}
         for i, count in enumerate(WAVE_SENDER_COUNTS)
@@ -42,7 +65,8 @@ def wave_plan(config):
 def audit_four_blocks(config, folder, rows):
     """Check actual receipts and canonical blocks; a failed target remains a failed result."""
     folder = Path(folder)
-    waves = wave_plan(config)
+    profile = config.get("freshGroups", {}).get(folder.name, {}).get("attackProfile", "four")
+    waves = wave_plan(config, profile)
     if waves is None:
         return None
     with (folder / "phase_markers.json").open() as handle:

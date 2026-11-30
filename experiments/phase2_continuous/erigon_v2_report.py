@@ -16,6 +16,9 @@ def compare_v2(root):
     config = json.loads((root / "config.json").read_text())
     if not config.get("evaluationV2") or config.get("erigonVersion") != "3.5.0":
         raise RuntimeError("Expected the pinned Erigon four-wave profile")
+    if config.get("strengthPilot"):
+        from erigon_strength_pilot_report import summarize_pilot
+        return summarize_pilot(root)
     groups = {}
     slots = {}
     metrics = {}

@@ -33,19 +33,37 @@ def config_checked(path: Path) -> dict:
     additions = {"freshSender", "freshGroups"}
     if v2:
         additions |= {"attackWaves", "evaluationV2"}
+    if config.get("strengthPilot"):
+        additions |= {"controlAttackWaves", "strengthPilot"}
     if set(config) != set(original) | additions:
         raise RuntimeError("Erigon Fresh config contains unexpected controls")
-    allowed = {"name", "attackSenders"} if v2 else {"name"}
+    allowed = ({"name", "attackSenders", "phase2", "funderGenesisBalanceEth"}
+               if config.get("strengthPilot") else
+               {"name", "attackSenders"} if v2 else {"name"})
     for key, value in original.items():
         if key not in allowed and config[key] != value:
             raise RuntimeError(f"Erigon Fresh design changed original control: {key}")
     fresh = config["freshSender"]
-    expected_fresh = dict(switchSlot=11 if v2 else 12,
+    expected_fresh = dict(switchSlot=9 if config.get("strengthPilot") else 11 if v2 else 12,
                           freshSenders=original["normalSenders"],
                           requireAttackFirstIncluded=not v2)
     if fresh != expected_fresh:
         raise RuntimeError("Fresh Sender switch/checkpoint parameters changed")
-    if v2:
+    if config.get("strengthPilot"):
+        expected_phase = dict(original["phase2"], attackSlots=6, postSlots=2)
+        expected_groups = {
+            "E0": dict(mode="baseline", delegateCase="alice-sender", senderPolicy="fresh-after-switch"),
+            "E2": dict(mode="attack", delegateCase="alice-sender", senderPolicy="fresh-after-switch", attackProfile="control"),
+            "H2": dict(mode="attack", delegateCase="alice-sender", senderPolicy="fresh-after-switch"),
+        }
+        if (not v2 or config["name"] != "phase2-erigon-fourwave-strength-pilot-60s" or
+                config["secondsPerSlot"] != 60 or config["phase2"] != expected_phase or
+                config["attackSenders"] != 500 or
+                config["funderGenesisBalanceEth"] != 200000 or
+                config["freshGroups"] != expected_groups or
+                wave_plan(config) is None or wave_plan(config, "control") is None):
+            raise RuntimeError("Erigon strength pilot differs from the pinned matched design")
+    elif v2:
         expected_groups = dict(EXPECTED_GROUPS)
         expected_groups["E3"] = dict(mode="attack", delegateCase="alice-sender",
                                       senderPolicy="fresh-after-switch", attackProfile="single")
@@ -77,16 +95,22 @@ def plans(config: dict, seed: str):
     checks = {group: plan_checks(rows) for group, rows in per_group.items()}
     if len({row["arrivalAndPriceSha256"] for row in checks.values()}) != 1:
         raise RuntimeError("Arrival or fee sequence differs between Erigon Fresh groups")
-    if checks["E0"]["senderNonceSha256"] != checks["E2"]["senderNonceSha256"]:
-        raise RuntimeError("Fresh baseline and attack sender/nonce plans differ")
-    if checks["E1"]["senderNonceSha256"] == checks["E2"]["senderNonceSha256"]:
-        raise RuntimeError("Old and fresh sender plans unexpectedly match")
-    if config.get("evaluationV2"):
-        for group in ("E3", "E4"):
-            if checks[group]["senderNonceSha256"] != checks["E2"]["senderNonceSha256"]:
-                raise RuntimeError("Four-wave Fresh controls have changed sender/nonce plans")
-        if checks["E5"]["senderNonceSha256"] != checks["E1"]["senderNonceSha256"]:
-            raise RuntimeError("Old baseline and four-wave attack sender plans differ")
+    if config.get("strengthPilot"):
+        if len({checks[g]["senderNonceSha256"] for g in ("E0", "E2", "H2")}) != 1:
+            raise RuntimeError("Erigon strength pilot Normal sender/nonce plans differ")
+        if any(checks[g]["freshTransactions"] == 0 for g in ("E0", "E2", "H2")):
+            raise RuntimeError("Erigon strength pilot lacks fresh Normal transactions")
+    else:
+        if checks["E0"]["senderNonceSha256"] != checks["E2"]["senderNonceSha256"]:
+            raise RuntimeError("Fresh baseline and attack sender/nonce plans differ")
+        if checks["E1"]["senderNonceSha256"] == checks["E2"]["senderNonceSha256"]:
+            raise RuntimeError("Old and fresh sender plans unexpectedly match")
+        if config.get("evaluationV2"):
+            for group in ("E3", "E4"):
+                if checks[group]["senderNonceSha256"] != checks["E2"]["senderNonceSha256"]:
+                    raise RuntimeError("Four-wave Fresh controls have changed sender/nonce plans")
+            if checks["E5"]["senderNonceSha256"] != checks["E1"]["senderNonceSha256"]:
+                raise RuntimeError("Old baseline and four-wave attack sender plans differ")
     return base, per_group, checks
 
 
@@ -94,7 +118,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "init-funder", "prepare", "evaluation", "report"))
     parser.add_argument("--config", type=Path, default=CONFIG)
-    parser.add_argument("--group", default="all", help="E0,E1,E2, comma-separated, or all")
+    parser.add_argument("--group", default="all", help="Comma-separated configured group names or all")
     parser.add_argument("--seed", default="seed01")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--geth-repo", type=Path,

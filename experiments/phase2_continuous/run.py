@@ -55,8 +55,6 @@ def load_config(args):
     if config.get("evaluationGroups") != {g: dict(mode=m, delegateCase=d)
                                           for g, (m, d) in GROUPS.items()}:
         raise RuntimeError("Phase 2 G0/G1/G2 group mapping changed")
-    if args.client != "besu" and config.get("attackWaves") is not None:
-        raise RuntimeError("Four-wave profile is Besu-only")
     wave_plan(config)
     if config["attackFirstPaddingBytes"] != 0:
         raise RuntimeError("First attack transaction must have no padding")

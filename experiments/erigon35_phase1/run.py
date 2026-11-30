@@ -50,8 +50,10 @@ def validate(config):
         raise RuntimeError("G0/G1/G2 semantics changed")
     if type(config.get("secondsPerSlot")) is not int or config["secondsPerSlot"] not in (60, 300):
         raise RuntimeError("Erigon preparation supports 60s or 300s PoS slots")
+    expected_attack_senders = (500 if config.get("strengthPilot") else
+                               200 if config.get("evaluationV2") else 125)
     expected = dict(erigonVersion="3.5.0", chainId=13371350,
-                    normalSenders=55, attackSenders=125, txsPerSender=128,
+                    normalSenders=55, attackSenders=expected_attack_senders, txsPerSender=128,
                     normalGas=21000, attackGas=500000, normalPaddingBytes=0,
                     attackFirstPaddingBytes=0, attackTailPaddingBytes=0,
                     priceUnitWei=571428571428, normalPriceMultiplier=3,
@@ -66,7 +68,8 @@ def validate(config):
         raise RuntimeError("Erigon image must be pinned to v3.5.0")
     if not config.get("poolPolicy", "").startswith("Erigon 3.5.0 release defaults"):
         raise RuntimeError("Do not override Erigon pool capacity")
-    if config["funderGenesisBalanceEth"] < (config["normalSenders"] * config["normalFundEth"] +
+    normal_accounts = config["normalSenders"] + config.get("freshSender", {}).get("freshSenders", 0)
+    if config["funderGenesisBalanceEth"] < (normal_accounts * config["normalFundEth"] +
                                              config["attackSenders"] * config["attackFundEth"] + 1):
         raise RuntimeError("Insufficient genesis sponsor reserve")
     fee_parameters(config)

@@ -13,12 +13,13 @@ import matplotlib.pyplot as plt
 
 COLORS = {
     "E0": "#55a66b", "E1": "#b34d4d", "E2": "#2f5eaf",
-    "E3": "#bb8141", "E4": "#814fab", "E5": "#4d8a59",
+    "E3": "#bb8141", "E4": "#814fab", "E5": "#4d8a59", "H2": "#b72f35",
 }
 LABELS = {
     "E0": "E0 fresh baseline", "E1": "E1 old four-wave drain",
     "E2": "E2 fresh four-wave drain", "E3": "E3 fresh one-wave drain",
     "E4": "E4 fresh four-wave no-drain", "E5": "E5 old baseline",
+    "H2": "H2 fresh strong drain (125 x 4)",
 }
 
 
@@ -34,6 +35,70 @@ def save_figure(fig, out: Path, name: str):
     plt.close(fig)
 
 
+
+def plot_pilot(root: Path, config: dict, out: Path):
+    """Measured 18-slot Figure-5-style panels for the short matched pilot."""
+    groups = ("E0", "E2", "H2")
+    pilot_labels = {"E0": "E0 fresh baseline", "E2": "E2 control (125+25+25+25)",
+                    "H2": "H2 strong (125+125+125+125)"}
+    horizon = sum(config["phase2"][key] for key in ("preSlots", "attackSlots", "postSlots"))
+    pre = config["phase2"]["preSlots"]
+    source_paths = [root / "config.json"]
+    fresh, metrics = {}, {}
+    for group in groups:
+        folder = root / group
+        a, b = folder / "erigon_fresh_per_slot.csv", folder / "per_block_metrics.csv"
+        if not (a.is_file() and b.is_file()):
+            continue
+        fresh[group], metrics[group] = read_rows(a), read_rows(b)
+        if ([int(row["relativeSlotIndex"]) for row in fresh[group]] != list(range(horizon)) or
+                [int(row["relativeSlotIndex"]) for row in metrics[group]] != list(range(horizon))):
+            raise RuntimeError(f"{group}: incomplete Erigon strength-pilot plot evidence")
+        source_paths += [a, b]
+        for name in ("erigon_fresh_summary.json", "phase2_summary.json", "four_block_audit.json"):
+            path = folder / name
+            if path.is_file():
+                source_paths.append(path)
+    if not fresh:
+        raise RuntimeError("No measured strength-pilot group CSVs found")
+    target_start, target_end = pre + 1, pre + 4
+    fig, ax = plt.subplots(figsize=(10.5, 4.6))
+    for group in groups:
+        if group not in fresh:
+            continue
+        values = [int(row["freshNormalPaidFeeWei"]) / 1e18 for row in fresh[group]]
+        ax.plot(range(horizon), values, label=pilot_labels[group] + " fresh Normal",
+                color=COLORS[group], marker="o", markersize=2.5, linewidth=1.4)
+    for group, style in (("E2", "--"), ("H2", "-")):
+        if group in metrics:
+            values = [int(row["attackPaidFeeWei"]) / 1e18 for row in metrics[group]]
+            ax.plot(range(horizon), values, label=pilot_labels[group] + " attack",
+                    color=COLORS[group], linestyle=style, marker="^", markersize=2.7, linewidth=1.2)
+    ax.axvspan(target_start - .5, target_end + .5, color="#dfe5ee", alpha=.65,
+               label="Four-block target")
+    ax.set(xlabel="Relative PoS slot", ylabel="Receipt-paid fee per block (ETH)",
+           title="Erigon 3.5.0 strength pilot: measured transaction fees", xlim=(0, horizon-1))
+    ax.legend(fontsize=7, ncol=2)
+    save_figure(fig, out, "strength_pilot_measured_fees")
+
+    fig, ax = plt.subplots(figsize=(10.5, 4.6))
+    for group in groups:
+        if group not in fresh:
+            continue
+        ax.plot(range(horizon), [int(row["freshNormalIncluded"]) for row in fresh[group]],
+                color=COLORS[group], label=pilot_labels[group], marker="o", markersize=2.5)
+    ax.axvspan(target_start - .5, target_end + .5, color="#dfe5ee", alpha=.65)
+    ax.set(xlabel="Relative PoS slot", ylabel="Fresh Normal receipts",
+           title="Erigon 3.5.0 strength pilot: Fresh Normal inclusion", xlim=(0,horizon-1))
+    ax.legend(fontsize=8)
+    save_figure(fig, out, "strength_pilot_fresh_inclusion")
+
+    manifest = {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in source_paths}
+    (out / "source_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(out)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
@@ -46,6 +111,9 @@ def main():
         raise RuntimeError("Expected the pinned Erigon 60-second four-wave evaluation")
     out = (args.out or root / "erigon_v2_figures").resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if config.get("strengthPilot"):
+        plot_pilot(root, config, out)
+        return
     source_paths = [config_path]
     included = {}
     fees = {}

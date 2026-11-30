@@ -282,8 +282,8 @@ def broadcast_attack_waves(args, rpc, out, attackers, attack_flags, config,
         save(out / "phase_markers.json", markers)
         sender_offset += len(cohort)
         previous_end_block = end_block
-    if sender_offset != len(attackers):
-        raise RuntimeError("Four-wave attack did not assign every sender")
+    if sender_offset != sum(wave["senders"] for wave in attack_waves):
+        raise RuntimeError("Four-wave attack did not assign its planned senders")
 
 
 def run(args):
@@ -294,7 +294,6 @@ def run(args):
         raise RuntimeError("Wrong Besu version")
     if args.client == "erigon" and config["erigonVersion"] != "3.5.0":
         raise RuntimeError("Wrong Erigon version")
-    attack_waves = wave_plan(config)
     if config["attackFirstPaddingBytes"] != 0:
         raise RuntimeError("Phase 2 first attack tx must have no calldata padding")
     if config["normalGasPriceMode"] not in ("fixed", "randomized-uniform"):
@@ -302,9 +301,13 @@ def run(args):
     fresh_design = bool(config.get("freshSender"))
     group = (config["freshGroups"] if fresh_design else config["evaluationGroups"])[args.group]
     attack_profile = group.get("attackProfile", "four")
-    if attack_profile not in ("four", "single") or (attack_profile == "single" and
-            (not config.get("evaluationV2") or args.mode != "attack")):
+    if attack_profile not in ("four", "single", "control") or (
+            attack_profile == "single" and
+            (not config.get("evaluationV2") or args.mode != "attack")) or (
+            attack_profile == "control" and
+            (not config.get("strengthPilot") or args.mode != "attack")):
         raise RuntimeError("Unsupported attack profile for this group")
+    attack_waves = wave_plan(config, "four" if attack_profile == "single" else attack_profile)
     if fresh_design and args.client not in ("besu", "erigon"):
         raise RuntimeError("Unsupported Fresh Sender client")
     if (args.mode, args.delegate_case) != (group["mode"], group["delegateCase"]):
@@ -396,7 +399,9 @@ def run(args):
         status = rpc.call("txpool_status")
         observed = int(time.time() * 1000)
         block = rpc.height()
-        attacks = [json.loads(line) for line in (out / "attack.jsonl").read_text().splitlines()]
+        attack_file = out / "attack.jsonl"
+        attacks = ([json.loads(line) for line in attack_file.read_text().splitlines()]
+                   if attack_file.exists() else [])
         first = [r for r in attacks if int(r.get("nonce", -1)) == 1]
         hashes = [r["hash"] for r in first if r.get("hash")]
         save(out / "fresh_switch_state.json", dict(
@@ -413,6 +418,8 @@ def run(args):
                               "aggregate txpool_status only; no per-transaction Erigon layer trace")))
 
     try:
+        if config.get("strengthPilot"):
+            record_v2_switch()
         inject_at = anchor_mono + phase["preSlots"] * config["secondsPerSlot"]
         if not sleep_until(inject_at, stop, errors):
             raise RuntimeError("Interrupted before attack phase")
@@ -437,7 +444,8 @@ def run(args):
                 broadcast_attack_waves(
                     args, rpc, out, attackers, attack_flags, config,
                     anchor_mono, stop, errors, markers, attack_waves,
-                    before_second_wave=record_v2_switch if config.get("evaluationV2") else None)
+                    before_second_wave=(record_v2_switch if config.get("evaluationV2") and
+                                        not config.get("strengthPilot") else None))
         else:
             (out / "attack.jsonl").write_text("", encoding="utf-8")
         injection_end_ms = int(time.time() * 1000)
@@ -448,7 +456,7 @@ def run(args):
         markers["injectionEndBlock"] = injection_end_block
         markers["attackWasBroadcast"] = args.mode == "attack"
         first_wave_end = (markers["attackWaves"][0]["endUnixMillis"]
-                          if attack_waves and attack_profile == "four" and args.mode == "attack"
+                          if attack_waves and attack_profile != "single" and args.mode == "attack"
                           else markers["injectionEndUnixMillis"])
         markers["attackBroadcastOverranFirstSlot"] = (
             args.mode == "attack" and first_wave_end >=

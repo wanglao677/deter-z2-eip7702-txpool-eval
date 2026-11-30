@@ -24,7 +24,9 @@ def config_checked(path):
     config = json.loads(path.read_text())
     original = json.loads((HERE/"config_besu.json").read_text())
     waves = wave_plan(config)
-    permitted_changes = (("name","phase2") if config.get("diagnosticOnly") else
+    permitted_changes = (("name","secondsPerSlot","attackSenders","phase2","funderGenesisBalanceEth")
+                         if config.get("strengthPilot") else
+                         ("name","phase2") if config.get("diagnosticOnly") else
                          ("name","secondsPerSlot","attackSenders") if config.get("evaluationV2") else
                          ("name","attackSenders") if waves else ("name",))
     for key, value in original.items():
@@ -34,13 +36,26 @@ def config_checked(path):
         expected=dict(original["phase2"],attackSlots=3,postSlots=3)
         if config["phase2"]!=expected:
             raise RuntimeError("Probe changes only attack/post observation length")
+    if config.get("strengthPilot"):
+        expected = dict(original["phase2"], attackSlots=6, postSlots=2)
+        if config["phase2"] != expected or config["funderGenesisBalanceEth"] != 200000:
+            raise RuntimeError("Strength pilot horizon or matched genesis funding changed")
     fs = config["freshSender"]
     if fs["freshSenders"] != config["normalSenders"] or not 0 < fs["probeSenders"] <= fs["freshSenders"]:
         raise RuntimeError("Fresh sender or probe count is invalid")
-    expected_switch = 11 if config.get("evaluationV2") else (15 if waves else 12)
+    expected_switch = 9 if config.get("strengthPilot") else (11 if config.get("evaluationV2") else (15 if waves else 12))
     if fs["switchSlot"] != expected_switch or fs["probeSlot"] != 12:
         raise RuntimeError("Fresh switch/probe slot differs from the selected profile")
-    if config.get("evaluationV2"):
+    if config.get("strengthPilot"):
+        expected_groups = {
+            "F0": dict(mode="baseline",delegateCase="alice-sender",senderPolicy="fresh-after-switch"),
+            "F1": dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch",attackProfile="control"),
+            "H1": dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch"),
+        }
+        if (not config.get("evaluationV2") or not waves or
+                config["secondsPerSlot"] != 60 or config["freshGroups"] != expected_groups):
+            raise RuntimeError("Strength pilot groups or slot duration changed")
+    elif config.get("evaluationV2"):
         if not waves or config["secondsPerSlot"] != 60 or config["attackSenders"] != 200:
             raise RuntimeError("The new evaluation requires four-wave Besu with 60-second slots")
         expected_groups = {
@@ -54,7 +69,7 @@ def config_checked(path):
         }
         if config["freshGroups"] != expected_groups:
             raise RuntimeError("New evaluation group controls differ from the pinned design")
-    if config["freshGroups"]["F1"] != dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch"):
+    if not config.get("strengthPilot") and config["freshGroups"]["F1"] != dict(mode="attack",delegateCase="alice-sender",senderPolicy="fresh-after-switch"):
         raise RuntimeError("F1 attack mapping changed")
     return config
 
@@ -78,7 +93,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action",choices=("plan","init-funder","prepare","evaluation","report"))
     p.add_argument("--config",type=Path,default=CONFIG)
-    p.add_argument("--group",default="B0,B1,F0,F1")
+    p.add_argument("--group")
     p.add_argument("--seed",default="seed01")
     p.add_argument("--out",type=Path)
     p.add_argument("--geth-repo",type=Path,default=Path.home()/"ETH/pos-exp/go-ethereum-pos")
@@ -86,8 +101,9 @@ def main():
     p.add_argument("--key-csv",type=Path)
     args=p.parse_args()
     config=config_checked(args.config)
+    selected_groups = args.group or ("all" if config.get("strengthPilot") else "B0,B1,F0,F1")
     groups = ([g for g in config["freshGroups"] if g != "P1"] if config.get("evaluationV2")
-              else list(DEFAULT_GROUPS)) if args.group=="all" else args.group.split(",")
+              else list(DEFAULT_GROUPS)) if selected_groups=="all" else selected_groups.split(",")
     if config.get("diagnosticOnly") and groups != ["P1"]:
         p.error("Diagnostic config runs only the isolated P1 probe")
     if not config.get("diagnosticOnly") and "P1" in groups:

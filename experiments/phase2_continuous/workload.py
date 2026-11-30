@@ -302,7 +302,10 @@ def run(args):
     fresh_design = bool(config.get("freshSender"))
     group = (config["freshGroups"] if fresh_design else config["evaluationGroups"])[args.group]
     attack_profile = group.get("attackProfile", "four")
-    if attack_profile not in ("four", "single") or (attack_profile == "single" and
+    if config.get("strengthPilot"):
+        attack_waves = wave_plan(config, attack_profile)
+    if attack_profile not in ("four", "single", "control") or (
+            attack_profile == "control" and not config.get("strengthPilot")) or (attack_profile == "single" and
             (not config.get("evaluationV2") or args.mode != "attack")):
         raise RuntimeError("Unsupported attack profile for this group")
     if fresh_design and args.client != "besu":
@@ -411,6 +414,10 @@ def run(args):
             layerStateSource="reconstructed from native LayerTrace at observedUnixMillis after run"))
 
     try:
+        if config.get("strengthPilot"):
+            # The fresh cohort must be active before the first attack wave.
+            (out / "attack.jsonl").write_text("", encoding="utf-8")
+            record_v2_switch()
         inject_at = anchor_mono + phase["preSlots"] * config["secondsPerSlot"]
         if not sleep_until(inject_at, stop, errors):
             raise RuntimeError("Interrupted before attack phase")
@@ -433,9 +440,12 @@ def run(args):
                            allow_rpc_errors=(args.client == "erigon"))
             else:
                 broadcast_attack_waves(
-                    args, rpc, out, attackers, attack_flags, config,
-                    anchor_mono, stop, errors, markers, attack_waves,
-                    before_second_wave=record_v2_switch if config.get("evaluationV2") else None)
+                    args, rpc, out,
+                    attackers[:sum(wave["senders"] for wave in attack_waves)]
+                    if config.get("strengthPilot") else attackers,
+                    attack_flags, config, anchor_mono, stop, errors, markers, attack_waves,
+                    before_second_wave=record_v2_switch
+                    if config.get("evaluationV2") and not config.get("strengthPilot") else None)
         else:
             (out / "attack.jsonl").write_text("", encoding="utf-8")
         injection_end_ms = int(time.time() * 1000)
@@ -446,7 +456,7 @@ def run(args):
         markers["injectionEndBlock"] = injection_end_block
         markers["attackWasBroadcast"] = args.mode == "attack"
         first_wave_end = (markers["attackWaves"][0]["endUnixMillis"]
-                          if attack_waves and attack_profile == "four" and args.mode == "attack"
+                          if attack_waves and attack_profile in ("four", "control") and args.mode == "attack"
                           else markers["injectionEndUnixMillis"])
         markers["attackBroadcastOverranFirstSlot"] = (
             args.mode == "attack" and first_wave_end >=

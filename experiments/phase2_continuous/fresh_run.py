@@ -36,14 +36,22 @@ def config_checked(path):
         expected=dict(original["phase2"],attackSlots=3,postSlots=3)
         if config["phase2"]!=expected:
             raise RuntimeError("Probe changes only attack/post observation length")
+    if config.get("postAttackRecovery") and not config.get("strengthPilot"):
+        raise RuntimeError("Post-attack recovery requires the pinned four-wave strength profile")
     if config.get("strengthPilot"):
-        expected = dict(original["phase2"], attackSlots=6, postSlots=2)
+        expected = dict(original["phase2"], attackSlots=6,
+                        postSlots=20 if config.get("postAttackRecovery") else 2)
         if config["phase2"] != expected or config["funderGenesisBalanceEth"] != 200000:
             raise RuntimeError("Strength pilot horizon or matched genesis funding changed")
     fs = config["freshSender"]
     if fs["freshSenders"] != config["normalSenders"] or not 0 < fs["probeSenders"] <= fs["freshSenders"]:
         raise RuntimeError("Fresh sender or probe count is invalid")
-    expected_switch = 9 if config.get("strengthPilot") else (11 if config.get("evaluationV2") else (15 if waves else 12))
+    if config.get("postAttackRecovery"):
+        expected_switch = config["phase2"]["preSlots"] + 5
+    elif config.get("strengthPilot"):
+        expected_switch = config["phase2"]["preSlots"] - 1
+    else:
+        expected_switch = 11 if config.get("evaluationV2") else (15 if waves else 12)
     if fs["switchSlot"] != expected_switch or fs["probeSlot"] != 12:
         raise RuntimeError("Fresh switch/probe slot differs from the selected profile")
     if config.get("strengthPilot"):

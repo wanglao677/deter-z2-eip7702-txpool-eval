@@ -31,7 +31,9 @@ def wave_plan(config, profile="four"):
                 config["txsPerSender"] != 128 or
                 config["attackFirstPaddingBytes"] != 0 or
                 config["attackTailPaddingBytes"] != 8192 or
-                config["freshSender"]["switchSlot"] != phase["preSlots"] - 1):
+                config["freshSender"]["switchSlot"] !=
+                    (phase["preSlots"] + 5 if config.get("postAttackRecovery")
+                     else phase["preSlots"] - 1)):
             raise RuntimeError("Strength pilot differs from the pinned matched design")
         if profile == "control":
             return control

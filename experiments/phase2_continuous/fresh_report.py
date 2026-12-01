@@ -339,7 +339,10 @@ def compare_groups(root):
     if len(sha)>1:raise RuntimeError("Group arrival plans differ")
     from fresh_tables import tables
     result=dict(groups=groups,arrivalAndPriceSha256=next(iter(sha),None),tables=tables(root))
-    if config.get("strengthPilot"):
+    if config.get("postAttackRecovery"):
+        from postattack_report import summarize_postattack
+        result["postAttackRecovery"]=summarize_postattack(root,groups)
+    elif config.get("strengthPilot"):
         from strength_pilot_report import summarize_pilot
         result["strengthPilot"]=summarize_pilot(root,groups)
     elif config.get("evaluationV2"):

@@ -393,6 +393,13 @@ def run(args):
     def record_v2_switch():
         switch_slot = config["freshSender"]["switchSlot"]
         switch_at = anchor_mono + switch_slot * config["secondsPerSlot"]
+        if config.get("postAttackRecovery") and args.mode == "attack":
+            recorded = markers.get("attackWaves", [])
+            if len(recorded) != len(attack_waves):
+                raise RuntimeError("Post-attack Fresh switch requires all four completed broadcasts")
+            switch_unix_ms = anchor_unix_ms + switch_slot * config["secondsPerSlot"] * 1000
+            if int(recorded[-1]["endUnixMillis"]) >= switch_unix_ms:
+                raise RuntimeError("Final attack broadcast overran post-attack Fresh switch")
         # Capture the live pool before the first fresh nonce-0 attempt.
         if not sleep_until(switch_at - 2, stop, errors):
             raise RuntimeError("Interrupted before Fresh Sender switch snapshot")
@@ -406,7 +413,8 @@ def run(args):
             plannedSlot=switch_slot,
             plannedUnixMillis=anchor_unix_ms + switch_slot * config["secondsPerSlot"] * 1000,
             observedUnixMillis=observed, observedBlock=block,
-            attackBroadcastComplete=args.mode == "attack" and attack_profile == "single",
+            attackBroadcastComplete=args.mode == "attack" and
+                (attack_profile == "single" or bool(config.get("postAttackRecovery"))),
             attackFirstRecords=len(first), attackFirstAccepted=len(hashes),
             attackFirstIncluded=None,
             attackFirstReceiptTiming="deferred to post-run canonical block audit",
@@ -414,8 +422,8 @@ def run(args):
             layerStateSource="reconstructed from native LayerTrace at observedUnixMillis after run"))
 
     try:
-        if config.get("strengthPilot"):
-            # The fresh cohort must be active before the first attack wave.
+        if config.get("strengthPilot") and not config.get("postAttackRecovery"):
+            # The original pilot fresh cohort is active before the first attack wave.
             (out / "attack.jsonl").write_text("", encoding="utf-8")
             record_v2_switch()
         inject_at = anchor_mono + phase["preSlots"] * config["secondsPerSlot"]

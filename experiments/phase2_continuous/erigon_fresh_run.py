@@ -35,6 +35,10 @@ def config_checked(path: Path) -> dict:
         additions |= {"attackWaves", "evaluationV2"}
     if config.get("strengthPilot"):
         additions |= {"controlAttackWaves", "strengthPilot"}
+    if config.get("postAttackRecovery"):
+        if not config.get("strengthPilot"):
+            raise RuntimeError("Post-attack recovery requires the pinned four-wave profile")
+        additions.add("postAttackRecovery")
     if set(config) != set(original) | additions:
         raise RuntimeError("Erigon Fresh config contains unexpected controls")
     allowed = ({"name", "attackSenders", "phase2", "funderGenesisBalanceEth"}
@@ -44,19 +48,19 @@ def config_checked(path: Path) -> dict:
         if key not in allowed and config[key] != value:
             raise RuntimeError(f"Erigon Fresh design changed original control: {key}")
     fresh = config["freshSender"]
-    expected_fresh = dict(switchSlot=9 if config.get("strengthPilot") else 11 if v2 else 12,
+    expected_fresh = dict(switchSlot=15 if config.get("postAttackRecovery") else 9 if config.get("strengthPilot") else 11 if v2 else 12,
                           freshSenders=original["normalSenders"],
                           requireAttackFirstIncluded=not v2)
     if fresh != expected_fresh:
         raise RuntimeError("Fresh Sender switch/checkpoint parameters changed")
     if config.get("strengthPilot"):
-        expected_phase = dict(original["phase2"], attackSlots=6, postSlots=2)
+        expected_phase = dict(original["phase2"], attackSlots=6, postSlots=20 if config.get("postAttackRecovery") else 2)
         expected_groups = {
             "E0": dict(mode="baseline", delegateCase="alice-sender", senderPolicy="fresh-after-switch"),
             "E2": dict(mode="attack", delegateCase="alice-sender", senderPolicy="fresh-after-switch", attackProfile="control"),
             "H2": dict(mode="attack", delegateCase="alice-sender", senderPolicy="fresh-after-switch"),
         }
-        if (not v2 or config["name"] != "phase2-erigon-fourwave-strength-pilot-60s" or
+        if (not v2 or config["name"] != ("phase2-erigon-postattack-fresh-recovery-60s" if config.get("postAttackRecovery") else "phase2-erigon-fourwave-strength-pilot-60s") or
                 config["secondsPerSlot"] != 60 or config["phase2"] != expected_phase or
                 config["attackSenders"] != 500 or
                 config["funderGenesisBalanceEth"] != 200000 or

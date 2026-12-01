@@ -30,8 +30,8 @@ def wave_plan(config, profile="four"):
                 config["attackSenders"] != 500 or config["txsPerSender"] != 128 or
                 config["attackFirstPaddingBytes"] != 0 or
                 config["attackTailPaddingBytes"] != 0 or
-                config["freshSender"]["switchSlot"] != phase["preSlots"] - 1 or
-                phase["attackSlots"] != 6 or phase["postSlots"] != 2):
+                config["freshSender"]["switchSlot"] != phase["preSlots"] + (5 if config.get("postAttackRecovery") else -1) or
+                phase["attackSlots"] != 6 or phase["postSlots"] != (20 if config.get("postAttackRecovery") else 2)):
             raise RuntimeError("Erigon strength pilot differs from the pinned design")
         if profile == "control":
             return control

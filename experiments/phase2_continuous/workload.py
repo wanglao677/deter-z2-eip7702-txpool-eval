@@ -393,6 +393,11 @@ def run(args):
     def record_v2_switch():
         switch_slot = config["freshSender"]["switchSlot"]
         switch_at = anchor_mono + switch_slot * config["secondsPerSlot"]
+        if config.get("postAttackRecovery") and args.mode == "attack":
+            waves = markers.get("attackWaves", [])
+            planned_ms = anchor_unix_ms + switch_slot * config["secondsPerSlot"] * 1000
+            if len(waves) != 4 or int(waves[-1]["endUnixMillis"]) >= planned_ms:
+                raise RuntimeError("Four attack waves must finish before the post-attack Fresh switch")
         # Capture the live pool before the first fresh nonce-0 attempt.
         if not sleep_until(switch_at - 2, stop, errors):
             raise RuntimeError("Interrupted before Fresh Sender switch snapshot")
@@ -408,7 +413,7 @@ def run(args):
             plannedSlot=switch_slot,
             plannedUnixMillis=anchor_unix_ms + switch_slot * config["secondsPerSlot"] * 1000,
             observedUnixMillis=observed, observedBlock=block,
-            attackBroadcastComplete=args.mode == "attack" and attack_profile == "single",
+            attackBroadcastComplete=args.mode == "attack" and (attack_profile == "single" or bool(config.get("postAttackRecovery"))),
             attackFirstRecords=len(first), attackFirstAccepted=len(hashes),
             attackFirstIncluded=None,
             attackFirstReceiptTiming="deferred to post-run canonical block audit",
@@ -418,7 +423,7 @@ def run(args):
                               "aggregate txpool_status only; no per-transaction Erigon layer trace")))
 
     try:
-        if config.get("strengthPilot"):
+        if config.get("strengthPilot") and not config.get("postAttackRecovery"):
             record_v2_switch()
         inject_at = anchor_mono + phase["preSlots"] * config["secondsPerSlot"]
         if not sleep_until(inject_at, stop, errors):

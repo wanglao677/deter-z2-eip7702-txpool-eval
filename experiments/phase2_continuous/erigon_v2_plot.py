@@ -111,6 +111,10 @@ def main():
         raise RuntimeError("Expected the pinned Erigon 60-second four-wave evaluation")
     out = (args.out or root / "erigon_v2_figures").resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if config.get("postAttackRecovery"):
+        from erigon_postattack_plot import plot_postattack
+        plot_postattack(root, config, out)
+        return
     if config.get("strengthPilot"):
         plot_pilot(root, config, out)
         return

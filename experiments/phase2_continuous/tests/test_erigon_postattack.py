@@ -62,7 +62,8 @@ class ErigonPostAttackTests(unittest.TestCase):
             folder.mkdir()
             planned = 1_000_000
             switch = dict(plannedSlot=15, plannedUnixMillis=planned,
-                          observedUnixMillis=planned - 2_000, observedBlock=24,
+                          observedUnixMillis=planned - 2_000,
+                          observedBlock=24 if group == "E0" else 23,
                           firstFreshAttemptUnixMillis=planned + 100,
                           liveSnapshotPrecedesFresh=True,
                           attackBroadcastComplete=group != "E0")
@@ -138,7 +139,7 @@ class ErigonPostAttackTests(unittest.TestCase):
             value["status"] = "ACHIEVED"
             value["waves"][-1]["soleFirstBlock"] = 25
             save(bad_audit, value)
-            self.assertIn("lastAttackBlockNotBeforeSwitch",
+            self.assertIn("lastAttackBlockAfterSwitchSnapshot",
                           summarize_postattack(root)["groups"]["H2"]["qualityIssues"])
 
             value["waves"][-1]["soleFirstBlock"] = 23

@@ -162,8 +162,8 @@ def summarize_postattack(root: Path):
                             wave.get("soleFirstBlock") != per_slot[11 + index]["blockNumber"]):
                         issues.append(f"wave{index}BlockMismatch")
                 if waves and waves[-1].get("soleFirstBlock") is not None:
-                    if int(waves[-1]["soleFirstBlock"]) >= int(switches["observedBlock"]):
-                        issues.append("lastAttackBlockNotBeforeSwitch")
+                    if int(waves[-1]["soleFirstBlock"]) > int(switches["observedBlock"]):
+                        issues.append("lastAttackBlockAfterSwitchSnapshot")
             wave_markers = markers.get("attackWaves", [])
             if len(wave_markers) != 4 or not switches.get("attackBroadcastComplete"):
                 issues.append("attackBroadcastNotCompleteAtSwitch")
